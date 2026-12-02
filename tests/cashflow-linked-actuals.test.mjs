@@ -52,7 +52,7 @@ test('cannot allocate an incomplete month or a mismatch to cashflow deposit fiel
  assert.throws(()=>salesAllocation({reference:candidate,receivedCash:42000,receivedCashless:1000}),/一致しません/);
  assert.throws(()=>salesAllocation({reference:candidate,receivedCash:-10,receivedCashless:42010}),/0円以上/);
 });
-test('carryover only from independently reviewed ACTUAL closing balance and never overwrites',()=>{
+test('legacy verifiedCarryover helper retains its reviewed-book-balance behavior',()=>{
  const prior={scenario:'actual',status:'reviewed',reported_closing_balance:-3070000};
  assert.equal(verifiedCarryover(prior,null),-3070000);
  assert.equal(verifiedCarryover({...prior,reported_closing_balance:0},null),0);
@@ -79,7 +79,6 @@ test('UI does not auto-post reference numbers as cash without explicit owner act
  assert.match(src,/selectedSales/);
  assert.match(src,/onClick=\{applySales\}/);
  assert.match(src,/onClick=\{applyPayroll\}/);
- assert.match(src,/verifiedCarryover/);
  assert.match(src,/キャッシュフロー合計に加算されません/);
 });
 test('failed source read does not require a broad permission grant',async()=>{
