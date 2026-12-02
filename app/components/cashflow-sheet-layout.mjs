@@ -74,6 +74,8 @@ export function cashflowSheetValue(row,key){
    ?OPERATING_NON_PURCHASE_KEYS.reduce((n,k)=>n+number(row,k),0):null;
   case 'operating_profit':return calc.net===null?null:calc.operatingNet;
   case 'finance_income_total':return hasOne(row,['long_loan_in','short_loan_in','other_finance_in'])?calc.financialIncome:null;
+  case 'loan_repayment_total':return hasOne(row,['long_loan_out','short_loan_out','other_finance_out'])?calc.financialOut-number(row,'loan_interest'):null;
+  case 'financing_balance_before_interest':return calc.financeNet+number(row,'loan_interest');
   case 'finance_out_total':return hasOne(row,['long_loan_out','short_loan_out','loan_interest','other_finance_out'])?calc.financialOut:null;
   case 'finance_balance':return hasOne(row,['long_loan_in','short_loan_in','other_finance_in','long_loan_out','short_loan_out','loan_interest','other_finance_out'])?calc.financeNet:null;
   case 'monthly_total':return calc.net;

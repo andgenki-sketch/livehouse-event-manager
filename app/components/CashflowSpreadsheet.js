@@ -4,6 +4,8 @@ import {CASHFLOW_KEYS,calculateCashflow,cashflowMonthList,cashflowYearStart,vali
 import {CASHFLOW_SHEET_ROWS,cashflowSheetValue,cashflowSheetAnnualValue,cashflowCellToYen,cashflowYenToInput,cashflowYenToDisplay} from './cashflow-sheet-layout.mjs';
 import {fetchCashflowLinkedReferences,previousCashflowMonth,salesAllocation,payrollPaymentSuggestion} from './cashflow-linked-actuals.mjs';
 
+import {resolveCashflowWorkbook} from './cashflow-workbook.mjs';
+
 const currentJapanMonth=()=>{
  const p=new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit'}).formatToParts(new Date());
  return p.find(x=>x.type==='year').value+'-'+p.find(x=>x.type==='month').value;
@@ -31,9 +33,12 @@ const toRow=(form,month,scenario,unit)=>({
  ...Object.fromEntries(CASHFLOW_KEYS.map(key=>[key,cashflowCellToYen(form[key],unit)])),
  reported_closing_balance:cashflowCellToYen(form.reported_closing_balance,unit,{signed:true})
 });
+const convertForm=(form,from,to)=>from===to?{...form}:({...form,...Object.fromEntries(monetaryFields.map(key=>[key,
+ cashflowYenToInput(cashflowCellToYen(form[key],from,{signed:key==='opening_balance'||key==='reported_closing_balance'}),to)]))});
 const labelMonth=date=>date.slice(0,4)+'年'+Number(date.slice(5))+'月';
 const formatCell=(value,unit,difference=false)=>{
  if(value===null||value===undefined)return '—';
+ if(value<0)return '('+cashflowYenToDisplay(Math.abs(value),unit)+')';
  const output=cashflowYenToDisplay(value,unit);
  return difference&&value>0?'+'+output:output;
 };
@@ -42,8 +47,8 @@ const keyOf=(month,scenario)=>month+'|'+scenario;
 export default function CashflowSpreadsheet({client,team}){
  const [month,setMonth]=useState(currentJapanMonth);
  const [view,setView]=useState('plan');
- const [unit,setUnit]=useState('yen');
- const [layout,setLayout]=useState('month');
+ const [unit,setUnit]=useState('man');
+ const [layout,setLayout]=useState('year');
  const [entries,setEntries]=useState([]);
  const [linked,setLinked]=useState({sales:{},payroll:{}});
  const [linkedError,setLinkedError]=useState('');
@@ -52,6 +57,8 @@ export default function CashflowSpreadsheet({client,team}){
  const sheetRef=useRef(null);
  const requestSeq=useRef(0);
  const [form,setForm]=useState({});
+ const [drafts,setDrafts]=useState({});
+ const [showDetails,setShowDetails]=useState(false);
  const pendingUnitForm=useRef(null);
  const [loading,setLoading]=useState(true);
  const [saving,setSaving]=useState(false);
@@ -66,13 +73,14 @@ export default function CashflowSpreadsheet({client,team}){
  const priorMonthRow=view==='difference'?null:record(previousMonth(month),view);
  const autoCarry=!!priorMonthRow;
  const carryCandidate=autoCarry?calculateCashflow(priorMonthRow).closing:null;
- const originalBase=useMemo(()=>fromRow(active,unit),[active?.id,active?.updated_at,month,view,unit]);
+ const originalBase=useMemo(()=>fromRow(active,unit),[active?.id,active?.updated_at,active?.opening_balance,month,view,unit]);
  const formBase=useMemo(()=>({
   ...originalBase,
   ...(autoCarry?{opening_balance:cashflowYenToInput(carryCandidate,unit)}:{})
  }),[originalBase,carryCandidate,autoCarry,unit]);
  useEffect(()=>{
-  setForm(pendingUnitForm.current||formBase);
+  const draft=drafts[keyOf(month,view)];
+  setForm(pendingUnitForm.current||(draft?convertForm(draft.form,draft.unit,unit):formBase));
   pendingUnitForm.current=null;
  },[formBase]);
  const dirty=view!=='difference'&&formFields.some(key=>String(form[key]??'')!==String(originalBase[key]??''));
@@ -85,14 +93,36 @@ export default function CashflowSpreadsheet({client,team}){
    return {row:{...active,...input,month:month+'-01',scenario:view,status:'draft'},error:null};
   }catch(e){return {row:null,error:e?.message||'金額の入力を確認してください'}}
  },[form,month,view,unit,active]);
- const chosen=dirty?parsed.row:active;
- const getRow=(m,scenario)=>m===month&&scenario===view&&view!=='difference'?chosen:record(m,scenario);
- const rowsByMonth=useMemo(()=>Object.fromEntries(months.map(m=>[m,getRow(m,view)])),[months,records,month,view,chosen]);
- const selectedPlan=record(month,'plan'),selectedActual=record(month,'actual');
- const currentTotals=calculateCashflow(chosen),planned=calculateCashflow(selectedPlan),actual=calculateCashflow(selectedActual);
+ const hasChanges=dirty||Object.keys(drafts).length>0;
+ const workbook=useMemo(()=>{
+  const overrides={};
+  for(const [key,draft] of Object.entries(drafts)){
+   const [m,s]=key.split('|');
+   try{overrides[key]={...record(m,s),...toRow(draft.form,m,s,draft.unit),month:m+'-01',scenario:s};}
+   catch{overrides[key]=null;}
+  }
+  if(view!=='difference'&&dirty)overrides[keyOf(month,view)]=parsed.row;
+  return resolveCashflowWorkbook(entries,overrides);
+ },[entries,drafts,month,view,dirty,parsed]);
+ const getRow=(m,scenario)=>workbook.get(keyOf(m,scenario))||null;
+ const chosen=getRow(month,view);
+ const rowsByMonth=Object.fromEntries(months.map(m=>[m,getRow(m,view)]));
+ const selectedPlan=getRow(month,'plan'),selectedActual=getRow(month,'actual');
+ const currentTotals=calculateCashflow(chosen);
  const studioTotal=cashflowSheetValue(chosen,'studio_sales_total');
- const difference=selectedActual?.reported_closing_balance!=null&&selectedPlan?.reported_closing_balance!=null
-  ?Number(selectedActual.reported_closing_balance)-Number(selectedPlan.reported_closing_balance):null;
+ const difference=calculateCashflow(selectedActual).closing!==null&&calculateCashflow(selectedPlan).closing!==null
+  ?calculateCashflow(selectedActual).closing-calculateCashflow(selectedPlan).closing:null;
+ const inputForm=m=>{
+  if(m===month)return form;
+  const draft=drafts[keyOf(m,view)];
+  return draft?convertForm(draft.form,draft.unit,unit):fromRow(getRow(m,view),unit);
+ };
+ const editMonth=(m,key,value)=>{
+  if(m===month){edit(key,value);return;}
+  const next={...inputForm(m),[key]:value};
+  setDrafts(prev=>({...prev,[keyOf(m,view)]:{form:next,unit}}));
+  setError('');setMessage('');
+ };
 
  const reload=async()=>{
   if(!canView||!team?.id)return;
@@ -118,38 +148,49 @@ export default function CashflowSpreadsheet({client,team}){
  useEffect(()=>{
   const wrap=sheetRef.current;
   const header=wrap?.querySelector('[data-cashflow-month="'+month+'"]');
-  if(!wrap||!header)return;
+  if(!wrap||!header||layout==='year')return;
   // Keep the selected edit column visible on a narrow screen.
   const width=Math.max(0,wrap.clientWidth-245);
   wrap.scrollLeft=Math.max(0,header.offsetLeft-245-Math.max(0,width/3));
  },[month,loading,fiscalYear,layout]);
 
  useEffect(()=>{
-  if(!dirty)return;
+  if(!hasChanges)return;
   const warn=event=>{event.preventDefault();event.returnValue=''};
   window.addEventListener('beforeunload',warn);
   return ()=>window.removeEventListener('beforeunload',warn);
- },[dirty]);
- const confirmLeave=()=>!saving&&(!dirty||window.confirm('選択中の月に未保存の入力があります。保存せずに移動しますか？'));
+ },[hasChanges]);
+ const confirmLeave=()=>!saving&&(!hasChanges||window.confirm('未保存の入力があります。保存せずに移動しますか？'));
  useEffect(()=>{setCashlessSplit('');setPayMonthMode('previous')},[month,view,unit]);
  const selectMonth=target=>{
-  if(target===month||!confirmLeave())return;
+  if(target===month||saving||loading)return;
+  if(cashflowYearStart(target)!==fiscalYear){
+   if(!confirmLeave())return;
+   setDrafts({});
+  }else if(dirty){
+   setDrafts(prev=>({...prev,[keyOf(month,view)]:{form,unit}}));
+  }
   setError('');setMessage('');setMonth(target);
  };
  const selectView=target=>{
   if(target===view||!confirmLeave())return;
-  setError('');setMessage('');setView(target);
+  setDrafts({});setError('');setMessage('');setView(target);
  };
  const selectUnit=target=>{
   if(target===unit||saving||loading)return;
   try{
+   for(const draft of Object.values(drafts))convertForm(draft.form,draft.unit,target);
    const converted=Object.fromEntries(monetaryFields.map(key=>[key,cashflowYenToInput(
     cashflowCellToYen(form[key],unit,{signed:key==='opening_balance'||key==='reported_closing_balance'}),target)]));
    pendingUnitForm.current={...form,...converted};
    setError('');setMessage('');setUnit(target);
   }catch(e){setError('単位を変更できません：'+e.message)}
  };
- const edit=(key,value)=>{setForm(prev=>({...prev,[key]:value}));setMessage('');setError('')};
+ const edit=(key,value)=>{
+  setForm(prev=>({...prev,[key]:value}));
+  setDrafts(prev=>{const next={...prev};delete next[keyOf(month,view)];return next;});
+  setMessage('');setError('');
+ };
  const fillZero=()=>{
   if(view==='difference')return;
   const missing=CASHFLOW_KEYS.filter(key=>String(form[key]??'').trim()==='');
@@ -157,14 +198,6 @@ export default function CashflowSpreadsheet({client,team}){
   if(!window.confirm('未入力の'+missing.length+'項目を0円にします。\n実際に入出金がなかったことを確認できる項目にのみ使用してください。'))return;
   setForm(prev=>({...prev,...Object.fromEntries(missing.map(key=>[key,'0']))}));
   setMessage('空欄に0円を入力しました。内容を確認したうえで保存してください。');
- };
- const copyPrevious=()=>{
-  if(view==='difference')return;
-  const prior=record(previousMonth(month),view),calc=calculateCashflow(prior);
-  const balance=calc.reportedClosing??calc.closing;
-  if(!calc.reviewed||balance===null)return;
-  if(!window.confirm('前月の確認済み月末残高 '+yen(balance)+' を、選択月の月初残高に転記しますか？'))return;
-  edit('opening_balance',cashflowYenToInput(balance,unit));
  };
  const selectedSales=linked.sales[month]||null;
  const payrollWorkMonth=payMonthMode==='previous'?previousMonth(month):month;
@@ -207,43 +240,65 @@ export default function CashflowSpreadsheet({client,team}){
  const save=async()=>{
   if(!owner||view==='difference'||saving||loading)return;
   setError('');setMessage('');
+  let completed=0;
+  let pending={...drafts};
+  if(dirty||pending[keyOf(month,view)])pending[keyOf(month,view)]={form,unit};
+  const candidates=Object.entries(pending).sort(([a],[b])=>a.localeCompare(b));
+  if(!candidates.length)return;
   try{
-   if(!parsed.row)throw Error(parsed.error||'金額を確認してください');
-   const validated=prepareCashflowMonthSave(parsed.row,month,view);
-   const hasValue=validated.opening_balance!==null||validated.reported_closing_balance!==null||
-     CASHFLOW_KEYS.some(key=>validated[key]!==null);
-   if(!hasValue)throw Error('金額がすべて未入力です。月初残高またはいずれかの入出金を入力してください。');
-   const studioAmount=Number(validated.studio_sales_cash||0)+Number(validated.studio_sales_cashless||0);
-   const existingSales=Number(validated.sales_cash||0)+Number(validated.sales_cashless||0);
-   const newlyIncludedStudio=studioAmount>0&&(Number(active?.studio_sales_cash||0)+Number(active?.studio_sales_cashless||0)===0);
-   if(newlyIncludedStudio&&existingSales>0&&!window.confirm('【売上の二重計上確認】既存の「売上高（現金・キャッシュレス）」にスタジオ売上が既に含まれている場合、新しいスタジオ欄へ入力した金額と重複します。\\n必要に応じて既存売上欄から同額を減らすなど、重複がないことを確認しましたか？'))return;
-   if(active?.status==='reviewed'&&monetaryDirty&&!window.confirm('確認済みの金額を変更しています。保存すると照合の確認状態が下書きに戻ります。続行しますか？'))return;
+   // Validate every edited month before the first write.
+   const prepared=candidates.map(([key,draft])=>{
+    const [m,scenario]=key.split('|');
+    const input=toRow(draft.form,m,scenario,draft.unit);
+    const effective=getRow(m,scenario);
+    if(effective)input.opening_balance=effective.opening_balance;
+    let validated;
+    try{validated=prepareCashflowMonthSave(input,m,scenario);}
+    catch(e){throw Error(labelMonth(m)+'：'+e.message);}
+    const base=record(m,scenario);
+    const changed=monetaryFields.some(k=>validated[k]!== (base?.[k]??null));
+    const hasValue=monetaryFields.some(k=>validated[k]!==null);
+    if(!hasValue)throw Error(labelMonth(m)+'の金額がすべて未入力です。');
+    return {key,m,scenario,validated,base,changed,draft};
+   });
+   const studioOverlap=prepared.some(({validated:v,base})=>
+    Number(v.studio_sales_cash||0)+Number(v.studio_sales_cashless||0)>0&&
+    Number(base?.studio_sales_cash||0)+Number(base?.studio_sales_cashless||0)===0&&
+    Number(v.sales_cash||0)+Number(v.sales_cashless||0)>0);
+   if(studioOverlap&&!window.confirm('スタジオ売上と売上高に同じ入金を二重計上していないことを確認しましたか？'))return;
+   if(prepared.some(x=>x.base?.status==='reviewed'&&x.changed)&&
+    !window.confirm('確認済みの金額を変更しています。変更した月と残高が変わる翌月以降は下書きに戻ります。保存しますか？'))return;
    setSaving(true);
    const auth=await client.auth.getUser();
    if(auth.error||!auth.data?.user?.id)throw Error('オーナーのログイン状態を確認できませんでした');
-   const payload={
-    team_id:team.id,...validated,
-    source_note:String(form.source_note||'').trim(),
-    evidence_note:String(form.evidence_note||'').trim(),
-    management_note:String(form.management_note||'').trim(),
-    discussion_topic:String(form.discussion_topic||'').trim(),
-    discussion_decision:String(form.discussion_decision||'').trim(),
-    discussion_assignee:String(form.discussion_assignee||'').trim(),
-    discussion_deadline:form.discussion_deadline||null,
-    status:monetaryDirty?'draft':active?.status||'draft',
-    reviewed_at:monetaryDirty?null:active?.reviewed_at||null,
-    reviewed_by:monetaryDirty?null:active?.reviewed_by||null,
-    updated_by:auth.data.user.id,updated_at:new Date().toISOString()
-   };
-   const response=await client.from('cashflow_monthly').upsert(payload,{onConflict:'team_id,month,scenario'});
-   if(response.error)throw Error(response.error.message);
+   for(const {key,m,scenario,validated,base,changed,draft} of prepared){
+    const payload={
+     team_id:team.id,...validated,
+     ...Object.fromEntries(formFields.filter(k=>!monetaryFields.includes(k)).map(k=>[
+      k,k==='discussion_deadline'?draft.form[k]||null:String(draft.form[k]||'').trim()
+     ])),
+     status:changed?'draft':base?.status||'draft',
+     reviewed_at:changed?null:base?.reviewed_at||null,
+     reviewed_by:changed?null:base?.reviewed_by||null,
+     updated_by:auth.data.user.id,updated_at:new Date().toISOString()
+    };
+    const response=await client.from('cashflow_monthly').upsert(payload,{onConflict:'team_id,month,scenario'});
+    if(response.error)throw Error(labelMonth(m)+'：'+response.error.message);
+    completed++;
+    delete pending[key];
+   }
+   setDrafts({});
    await reload();
-   setMessage(labelMonth(month)+'の'+(view==='plan'?'計画':'実績')+'を保存し、翌月以降の残高も自動更新しました。');
-  }catch(e){setError('保存できませんでした：'+(e?.message||'原因不明'))}
-  finally{setSaving(false)}
+   setMessage(completed+'か月分を保存しました。翌月以降の繰越残高も自動更新しました。');
+  }catch(e){
+   setDrafts(pending);
+   if(completed)await reload();
+   setError('保存できませんでした：'+(e?.message||'原因不明')+
+    (completed?'（'+completed+'か月分は保存済み。残りの入力は保持しています）':'。入力は保持しています。'));
+  }finally{setSaving(false)}
  };
  const review=async()=>{
-  if(!owner||view==='difference'||!active||dirty||saving||loading)return;
+  if(!owner||view==='difference'||!active||hasChanges||saving||loading)return;
   setError('');setMessage('');
   try{
    validateCashflowEntry({...active,month,scenario:view},{complete:true});
@@ -293,7 +348,7 @@ export default function CashflowSpreadsheet({client,team}){
   }
   if(view==='difference'){
    const data=Object.fromEntries(months.map(m=>[m,(()=>{
-    const a=cashflowSheetValue(record(m,'actual'),row.key),p=cashflowSheetValue(record(m,'plan'),row.key);
+    const a=cashflowSheetValue(getRow(m,'actual'),row.key),p=cashflowSheetValue(getRow(m,'plan'),row.key);
     return a===null||p===null?null:a-p;
    })()]));
    const existing=months.map(m=>data[m]).filter(v=>v!==null);
@@ -301,11 +356,32 @@ export default function CashflowSpreadsheet({client,team}){
   }
   return cashflowSheetAnnualValue(rowsByMonth,row.key,months);
  };
+ const basicKeys=['opening_balance','sales_cash','studio_sales_cash','sales_cashless','sales_total',
+ 'purchase_cost','cost_total','gross_profit','director_salary','employee_salary','transportation','entertainment',
+ 'outsourcing','communications','rent','utilities','other_operating','taxes','statutory_benefits',
+ 'expenses_total','operating_profit','long_loan_in','short_loan_in','finance_income_total',
+ 'long_loan_out','short_loan_out','finance_out_total','finance_balance','loan_interest','monthly_total','closing_balance'];
+ const extras=CASHFLOW_SHEET_ROWS.filter(row=>row.type==='amount'&&!basicKeys.includes(row.key)&&row.key!=='reported_closing_balance');
+ const extraKeys=extras.filter(row=>showDetails||months.some(m=>Number(getRow(m,view)?.[row.key]||0)!==0)).map(row=>row.key);
+ const orderedKeys=[...basicKeys];
+ for(const key of extraKeys){
+  const before=key==='studio_sales_cashless'?'sales_total':key==='advertising'?'expenses_total':key==='other_finance_in'?'finance_income_total':'finance_out_total';
+  orderedKeys.splice(orderedKeys.indexOf(before),0,key);
+ }
+ const displayedRows=orderedKeys.map(key=>{
+  const row={...CASHFLOW_SHEET_ROWS.find(r=>r.key===key)};
+  if(key==='closing_balance')row.label='翌月繰越現金・預金';
+  if(key==='studio_sales_cash')row.label='スタジオ売上（現金）';
+  if(key==='expenses_total')row.label='経費合計';
+  if(key==='operating_profit')row.label='営業利益';
+  if(key==='finance_out_total'){row.key='loan_repayment_total';row.label='支出合計（借入返済等）';}
+  if(key==='finance_balance'){row.key='financing_balance_before_interest';row.label='差引過不足';}
+  return row;
+ });
+ if(showDetails)displayedRows.push(...CASHFLOW_SHEET_ROWS.filter(r=>['reported_closing_balance','reconciliation_delta'].includes(r.key)));
  const cellInput=(row)=>owner&&row.type==='amount'&&view!=='difference';
  const editable=owner&&view!=='difference';
- const previous=calculateCashflow(record(previousMonth(month),view));
- const previousBalance=previous.reportedClosing??previous.closing;
- const reviewState=chosen?.status==='reviewed'&&!dirty;
+ const reviewState=chosen?.status==='reviewed'&&!hasChanges;
  if(!canView)return null;
  return <div className={'cashflow-sheet-page '+(layout==='month'?'cashflow-month-layout':'')}>
   <header className="cashflow-sheet-head">
@@ -342,16 +418,17 @@ export default function CashflowSpreadsheet({client,team}){
   </p>}
   {editable&&<div className="cashflow-save-bar">
    <div><strong>{labelMonth(month)}・{view==='plan'?'計画':'実績'}（単位：{unit==='yen'?'円':'万円'}）</strong>
-    <small>{dirty?'未保存の変更あり':'保存済み内容を表示'} ／ 空欄がある合計は暫定値</small>
-    <span>計算上の月末残高 <b>{parsed.error?'入力を確認':yen(currentTotals.closing)}</b> ／ 照合差額 <b>{parsed.error?'—':yen(currentTotals.reconciliationDelta)}</b></span>
+    <small>{hasChanges?'未保存の変更あり':'保存済み内容を表示'} ／ 空欄がある合計は暫定値</small>
+    <span>計算上の月末残高 <b>{parsed.error?'入力を確認':yen(currentTotals.closing)}</b>{showDetails&&<> ／ 照合差額 <b>{parsed.error?'—':yen(currentTotals.reconciliationDelta)}</b></>}</span>
    </div>
-   <button type="button" onClick={save} disabled={saving||loading||!!parsed.error||!dirty}>{saving?'保存中…':'この月を保存'}</button>
+   <button type="button" onClick={save} disabled={saving||loading||!!parsed.error||!hasChanges}>{saving?'保存中…':'変更をまとめて保存'}</button>
    {parsed.error&&<p role="alert">{parsed.error}</p>}
    {error&&<p role="alert">{error}</p>}
    {message&&<p role="status">{message}</p>}
   </div>}
-  <p className="cashflow-sheet-help">{owner?'対象月を選ぶと、その月の金額を入力できます。小計と月末残高は自動計算します。空欄の「—」と0円は別です。'+(view==='difference'?'差異は比較専用です。':'変更後は上の「この月を保存」を押してください。'):'制作権限は閲覧専用です。月ごとの計画・実績・差異を確認できます。変更・保存・確認済みへの更新はオーナーのみが行えます。'}{owner&&view==='actual'?' 「参考：アプリ登録売上・確定給与」は自動取得した計上額で、現預金収支には未加算です。':''}</p>
-  <p className="cashflow-sheet-caution">STUDIO SNAKEの売上は「スタジオ売上（現金入金／キャッシュレス入金）」に記入してください。既存の「売上高」にスタジオ分が含まれている場合は、二重計上しないよう金額を振り分けてください。原本の基準計画はそのまま保持しています。</p>
+  <p className="cashflow-sheet-help">{owner?'各月のセルに直接入力できます。万円単位の320は320万円です。小計と繰越残高は入力中も自動計算します。空欄の「—」と0円は別です。'+(view==='difference'?'差異は比較専用です。':'変更した月は「変更をまとめて保存」で保存できます。'):'制作権限は閲覧専用です。月ごとの計画・実績・差異を確認できます。変更・保存・確認済みへの更新はオーナーのみが行えます。'}{owner&&view==='actual'?' 「参考：アプリ登録売上・確定給与」は自動取得した計上額で、現預金収支には未加算です。':''}</p>
+  <button className="cashflow-detail-toggle" type="button" aria-expanded={showDetails} onClick={()=>setShowDetails(!showDetails)}>{showDetails?'詳細・帳簿との照合を閉じる':'詳細・帳簿との照合を開く'}</button>
+  {showDetails&&<p className="cashflow-sheet-caution">STUDIO SNAKEの売上は「スタジオ売上（現金入金／キャッシュレス入金）」に記入してください。既存の「売上高」にスタジオ分が含まれている場合は、二重計上しないよう金額を振り分けてください。</p>}
   {linkedError&&<p className="cashflow-sheet-alert" role="alert">{linkedError}</p>}
   {loading?<div className="cashflow-sheet-loading">資金繰り表を読み込み中…</div>:
   <div className="cashflow-sheet-scroll" ref={sheetRef} role="region" tabIndex={0} aria-label={layout==='month'?'選択月の資金繰り入力':'12か月の資金繰り一覧'}>
@@ -359,35 +436,35 @@ export default function CashflowSpreadsheet({client,team}){
     <thead><tr>
      <th className="cashflow-sheet-label-cell">勘定項目</th>
      {visibleMonths.map(m=><th data-cashflow-month={m} className={m===month?'cashflow-sheet-selected':''} key={m}>
-      <button type="button" onClick={()=>selectMonth(m)} aria-label={labelMonth(m)+(owner?'を編集':'を表示')}>{Number(m.slice(5))}月 <span>{m===month?'入力月':'選択'}</span></button>
+      <button type="button" onClick={()=>selectMonth(m)} aria-label={labelMonth(m)+(owner?'を編集':'を表示')}>{m.slice(0,4)}/{Number(m.slice(5))} <span>{m===month?'詳細の対象月':'詳細を選択'}</span></button>
      </th>)}
      {layout==='year'&&<th className="cashflow-sheet-annual">合計</th>}
     </tr></thead>
     <tbody>
      <tr className="cashflow-sheet-status-row"><th className="cashflow-sheet-label-cell">確認状況</th>
       {visibleMonths.map(m=><td key={m} className={m===month?'cashflow-sheet-selected':''}>
-       {view==='difference'?'比較':(record(m,view)?.status==='reviewed'?'確認済':record(m,view)?'下書き':'未登録')}
+       {view==='difference'?'比較':(drafts[keyOf(m,view)]||(m===month&&dirty))?'未保存':(record(m,view)?.status==='reviewed'?'確認済':record(m,view)?'下書き':'未登録')}
       </td>)}
       {layout==='year'&&<td className="cashflow-sheet-annual">—</td>}
      </tr>
-     {CASHFLOW_SHEET_ROWS.map((row,index)=>{
+     {displayedRows.map((row,index)=>{
       if(row.type==='section')return <tr className="cashflow-sheet-section" key={'section-'+index}><th colSpan={visibleMonths.length+(layout==='year'?2:1)}>{row.label}</th></tr>;
       const annualValue=annual(row);
-      return <tr className={'cashflow-sheet-'+(row.kind||row.type)} key={row.key}>
+      return <tr data-cashflow-row={row.key} className={'cashflow-sheet-'+(row.kind||row.type)} key={row.key}>
        <th scope="row" className="cashflow-sheet-label-cell">{row.label}</th>
        {visibleMonths.map(m=>{
-        const editingThis=m===month&&cellInput(row);
+        const editingThis=cellInput(row)&&!(row.key==='opening_balance'&&workbook.has(keyOf(previousMonth(m),view)));
         const value=cellFor(m,row);
         const className=[m===month?'cashflow-sheet-selected':'',value!==null&&value<0?'cashflow-sheet-negative':'',editingThis?'cashflow-sheet-editable':''].filter(Boolean).join(' ');
-        return <td key={m} className={className} onClick={()=>{if(m!==month)selectMonth(m)}}>
+        return <td key={m} className={className} >
          {editingThis?<input aria-label={labelMonth(m)+' '+row.label} type="number"
           step={unit==='man'?'0.0001':'1'} min={row.key==='opening_balance'||row.key==='reported_closing_balance'?undefined:0}
-          inputMode="decimal" value={form[row.key]??''} placeholder="—"
-          onChange={e=>edit(row.key,e.target.value)} disabled={saving||loading||(row.key==='opening_balance'&&autoCarry)}/>
+          inputMode="decimal" value={inputForm(m)[row.key]??''} placeholder="—"
+          onChange={e=>editMonth(m,row.key,e.target.value)} disabled={saving||loading}/>
           :<span title={value===null?'未入力':yen(value)}>{formatCell(value,unit,view==='difference')}</span>}
         </td>
        })}
-       {layout==='year'&&<td className="cashflow-sheet-annual">
+       {layout==='year'&&<td className={'cashflow-sheet-annual '+(annualValue?.value<0?'cashflow-sheet-negative':'')}>
         {annualValue?.value!==null&&annualValue?.value!==undefined?
         <span title={annualValue.partial?'一部未入力の暫定合計です':'12か月分の合計'}>{formatCell(annualValue.value,unit,view==='difference')}{annualValue.partial&&<small> *</small>}</span>:'—'}
        </td>}
@@ -397,7 +474,7 @@ export default function CashflowSpreadsheet({client,team}){
    </table>
   </div>}
   <p className="cashflow-sheet-footnote">合計欄の * は一部の月・項目が未入力の暫定合計です。勘定項目の並びは共有された資金繰り表に準拠しています。月初・月末残高は年間合計しません。マイナス残高もそのまま表示します。自動連携の参考行はキャッシュフロー合計に加算されません。</p>
-  {owner&&view==='actual'&&<section className="cashflow-sheet-linked" aria-label="実績の自動連携">
+  {owner&&view==='actual'&&showDetails&&<section className="cashflow-sheet-linked" aria-label="実績の自動連携">
    <div className="cashflow-sheet-linked-heading">
     <div><h3>売上・人件費の自動連携</h3><p>登録済みの金額を自動集計しています。入金・振込の事実を確認してから、実績入力欄へ反映してください。</p></div>
     <button type="button" onClick={reload} disabled={saving||loading}>連携データを更新</button>
@@ -442,16 +519,14 @@ export default function CashflowSpreadsheet({client,team}){
      <span>月間資金増減 <b>{yen(currentTotals.net)}</b></span>
      <span>スタジオ売上入金 <b>{yen(studioTotal)}</b></span>
      <span>計算上の月末 <b>{yen(currentTotals.closing)}</b></span>
-     <span>原本・帳簿の月末 <b>{yen(currentTotals.reportedClosing)}</b></span>
-     <span>照合差額 <b>{yen(currentTotals.reconciliationDelta)}</b></span>
+     {showDetails&&<><span>実際の月末残高 <b>{yen(currentTotals.reportedClosing)}</b></span><span>照合差額 <b>{yen(currentTotals.reconciliationDelta)}</b></span></>}
     </div>
    </div>
    {parsed.error&&<p className="cashflow-sheet-alert" role="alert">{parsed.error}</p>}
    <div className="cashflow-sheet-actions">
-    <button type="button" onClick={copyPrevious} disabled={autoCarry||!previous.reviewed||previousBalance===null||saving}>前月の確認済み残高を引き継ぐ</button>
     <button type="button" onClick={fillZero} disabled={saving}>未入力の項目を0円にする</button>
-    <button type="button" className="primary" onClick={save} disabled={saving||loading||!!parsed.error}>{saving?'保存中…':'この月の内容を保存'}</button>
-    <button type="button" onClick={review} disabled={saving||loading||!active||dirty||reviewState||!currentTotals.complete}>確認済みにする</button>
+    <button type="button" className="primary" onClick={save} disabled={saving||loading||!!parsed.error}>{saving?'保存中…':'変更をまとめて保存'}</button>
+    <button type="button" onClick={review} disabled={saving||loading||!active||hasChanges||reviewState||!currentTotals.complete}>確認済みにする</button>
    </div>
    <details className="cashflow-sheet-notes">
     <summary>根拠資料・照合・社長との協議メモ</summary>
