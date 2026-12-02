@@ -1,3 +1,4 @@
+import {resolveCashflowWorkbook} from '../app/components/cashflow-workbook.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CASHFLOW_KEYS,calculateCashflow,cashflowMonthList} from '../app/components/cashflow-model.mjs';
@@ -83,4 +84,37 @@ test('difference view is computed from independently entered actual and plan val
  assert.equal(sameName,-200000);
  assert.equal(cashflowSheetValue(actual,'reported_closing_balance')-cashflowSheetValue(plan,'reported_closing_balance'),-190000);
  assert.equal(calculateCashflow(actual).reportedClosing,-2800000);
+});
+
+test('template separates loan interest from repayment subtotal without subtracting it twice',()=>{
+ const row={opening_balance:1000000,sales_cash:2000000,employee_salary:1000000,
+  long_loan_in:300000,long_loan_out:200000,loan_interest:10000};
+ assert.equal(cashflowSheetValue(row,'loan_repayment_total'),200000);
+ assert.equal(cashflowSheetValue(row,'financing_balance_before_interest'),100000);
+ assert.equal(cashflowSheetValue(row,'monthly_total'),1090000);
+ assert.equal(cashflowSheetValue(row,'closing_balance'),2090000);
+});
+
+test('unsaved edits update following months across year boundary, preserving plan/actual and book evidence',()=>{
+ const entries=[
+  {month:'2026-12-01',scenario:'plan',opening_balance:1000000,sales_cash:1000000,employee_salary:500000,reported_closing_balance:123},
+  {month:'2027-01-01',scenario:'plan',opening_balance:1500000,sales_cash:1000000,employee_salary:500000},
+  {month:'2027-01-01',scenario:'actual',opening_balance:700000,sales_cash:0},
+  {month:'2027-03-01',scenario:'plan',opening_balance:42,sales_cash:0}
+ ];
+ const result=resolveCashflowWorkbook(entries,{'2026-12|plan':{...entries[0],sales_cash:1200000}});
+ assert.equal(result.get('2027-01|plan').opening_balance,1700000);
+ assert.equal(cashflowSheetValue(result.get('2027-01|plan'),'closing_balance'),2200000);
+ assert.equal(result.get('2026-12|plan').reported_closing_balance,123);
+ assert.equal(result.get('2027-01|actual').opening_balance,700000);
+ assert.equal(result.get('2027-03|plan').opening_balance,42);
+ assert.equal(entries[1].opening_balance,1500000);
+});
+test('an invalid draft cannot leave stale calculated carryover in following months',()=>{
+ const result=resolveCashflowWorkbook([
+  {month:'2026-12-01',scenario:'plan',opening_balance:100,sales_cash:100},
+  {month:'2027-01-01',scenario:'plan',opening_balance:200,sales_cash:0}
+ ],{'2026-12|plan':null});
+ assert.equal(result.get('2027-01|plan').opening_balance,null);
+ assert.equal(cashflowSheetValue(result.get('2027-01|plan'),'closing_balance'),null);
 });

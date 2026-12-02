@@ -1235,3 +1235,52 @@ header{background:#fff;border:1px solid #e5e9f0;border-radius:12px;padding:12px 
 .cashflow-month-layout .cashflow-sheet-table td.cashflow-sheet-editable input{max-width:none;min-height:40px;font-size:16px}
 .cashflow-month-layout .cashflow-sheet-scroll{max-height:65vh}
 @media(max-width:700px){.cashflow-save-bar{top:4px;padding:10px}.cashflow-save-bar>button{padding:11px 14px}.cashflow-save-bar>div{font-size:12px}.cashflow-month-layout .cashflow-sheet-table .cashflow-sheet-label-cell{width:55%;padding:8px}.cashflow-month-layout .cashflow-sheet-table td{padding:6px}}
+
+/* Compact annual workbook, matching the owner's cashflow template. */
+.cashflow-sheet-table{width:100%;min-width:1080px;font-size:12px}
+.cashflow-sheet-table th,.cashflow-sheet-table td{border-color:#9da6ad;padding:4px 5px}
+.cashflow-sheet-table thead th{min-width:64px;background:#f4f5f6;color:#1c2730}
+.cashflow-sheet-table thead .cashflow-sheet-label-cell{background:#f4f5f6;color:#1c2730}
+.cashflow-sheet-table thead th button{padding:7px 3px;font-size:11px}
+.cashflow-sheet-table thead th button span{color:#697682;font-size:8px}
+.cashflow-sheet-table .cashflow-sheet-label-cell{min-width:185px;width:185px;max-width:185px;padding-left:9px;font-size:12px}
+.cashflow-sheet-table td,.cashflow-sheet-table td.cashflow-sheet-editable{min-width:64px;height:29px}
+.cashflow-sheet-table td.cashflow-sheet-editable{padding:1px}
+.cashflow-sheet-table td.cashflow-sheet-editable input{max-width:none;padding:4px 3px;min-height:29px;border:1px solid transparent;border-radius:0;background:transparent;font-size:12px}
+.cashflow-sheet-table td.cashflow-sheet-editable input:focus{background:#fff;outline:2px solid #2879db;outline-offset:-2px}
+.cashflow-sheet-table input::-webkit-inner-spin-button,.cashflow-sheet-table input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.cashflow-sheet-table input[type=number]{appearance:textfield;-moz-appearance:textfield}
+.cashflow-sheet-table .cashflow-sheet-annual{min-width:80px;background:#f7f7f7}
+.cashflow-sheet-table thead th.cashflow-sheet-annual{background:#eef0f2;color:#1c2730}
+.cashflow-sheet-table td.cashflow-sheet-selected{background:#f2f7ff}
+.cashflow-sheet-table [data-cashflow-row=sales_total] th.cashflow-sheet-label-cell,
+.cashflow-sheet-table [data-cashflow-row=sales_total] td,
+.cashflow-sheet-table [data-cashflow-row=finance_income_total] th.cashflow-sheet-label-cell,
+.cashflow-sheet-table [data-cashflow-row=finance_income_total] td{background:#fbe8d9}
+.cashflow-sheet-table [data-cashflow-row=cost_total] th.cashflow-sheet-label-cell,
+.cashflow-sheet-table [data-cashflow-row=cost_total] td,
+.cashflow-sheet-table [data-cashflow-row=expenses_total] th.cashflow-sheet-label-cell,
+.cashflow-sheet-table [data-cashflow-row=expenses_total] td,
+.cashflow-sheet-table [data-cashflow-row=loan_repayment_total] th.cashflow-sheet-label-cell,
+.cashflow-sheet-table [data-cashflow-row=loan_repayment_total] td{background:#dceef3}
+.cashflow-sheet-table [data-cashflow-row=gross_profit] th.cashflow-sheet-label-cell,
+.cashflow-sheet-table [data-cashflow-row=gross_profit] td,
+.cashflow-sheet-table [data-cashflow-row=operating_profit] th.cashflow-sheet-label-cell,
+.cashflow-sheet-table [data-cashflow-row=operating_profit] td,
+.cashflow-sheet-table [data-cashflow-row=monthly_total] th.cashflow-sheet-label-cell,
+.cashflow-sheet-table [data-cashflow-row=monthly_total] td{background:#ffffd7}
+.cashflow-sheet-table [data-cashflow-row=opening_balance] th.cashflow-sheet-label-cell,
+.cashflow-sheet-table [data-cashflow-row=opening_balance] td{background:#f5f4ee}
+.cashflow-sheet-table [data-cashflow-row=closing_balance] th.cashflow-sheet-label-cell,
+.cashflow-sheet-table [data-cashflow-row=closing_balance] td{background:#f7e6e6}
+.cashflow-sheet-table .cashflow-sheet-negative{color:#df2323!important}
+.cashflow-sheet-table td.cashflow-sheet-editable input:invalid{outline:2px solid #c23232}
+.cashflow-detail-toggle{align-self:flex-start;padding:8px 12px;border:1px solid #c5d2e0;border-radius:7px;background:#fff;color:#405c77;cursor:pointer;font-size:12px}
+.cashflow-sheet-status-row{font-size:10px}
+.cashflow-sheet-scroll{max-height:70vh}
+.cashflow-month-layout .cashflow-sheet-table{min-width:100%}
+@media(max-width:750px){.cashflow-sheet-table .cashflow-sheet-label-cell{min-width:150px;width:150px;max-width:150px}.cashflow-sheet-table td.cashflow-sheet-editable input{max-width:none;font-size:16px}.cashflow-sheet-table{min-width:1320px}.cashflow-month-layout .cashflow-sheet-table{min-width:100%}}
+
+.cashflow-sheet-table td.cashflow-sheet-negative input{color:#df2323}
+
+.cashflow-sheet-page:not(.cashflow-month-layout) .cashflow-sheet-scroll{max-height:none}
