@@ -42,7 +42,8 @@ const keyOf=(month,scenario)=>month+'|'+scenario;
 export default function CashflowSpreadsheet({client,team}){
  const [month,setMonth]=useState(currentJapanMonth);
  const [view,setView]=useState('plan');
- const [unit,setUnit]=useState('man');
+ const [unit,setUnit]=useState('yen');
+ const [layout,setLayout]=useState('month');
  const [entries,setEntries]=useState([]);
  const [linked,setLinked]=useState({sales:{},payroll:{}});
  const [linkedError,setLinkedError]=useState('');
@@ -51,12 +52,14 @@ export default function CashflowSpreadsheet({client,team}){
  const sheetRef=useRef(null);
  const requestSeq=useRef(0);
  const [form,setForm]=useState({});
+ const pendingUnitForm=useRef(null);
  const [loading,setLoading]=useState(true);
  const [saving,setSaving]=useState(false);
  const [error,setError]=useState('');
  const [message,setMessage]=useState('');
  const owner=team?.role==='owner',canView=owner||team?.role==='member',fiscalYear=cashflowYearStart(month);
  const months=useMemo(()=>cashflowMonthList(fiscalYear),[fiscalYear]);
+ const visibleMonths=layout==='month'?[month]:months;
  const records=useMemo(()=>new Map(entries.map(row=>[keyOf(String(row.month).slice(0,7),row.scenario),row])),[entries]);
  const record=(m,scenario)=>records.get(keyOf(m,scenario))||null;
  const active=view==='difference'?null:record(month,view);
@@ -67,7 +70,10 @@ export default function CashflowSpreadsheet({client,team}){
   ...originalBase,
   ...(carryCandidate!==null?{opening_balance:cashflowYenToInput(carryCandidate,unit)}:{})
  }),[originalBase,carryCandidate,unit]);
- useEffect(()=>{setForm(formBase)},[formBase]);
+ useEffect(()=>{
+  setForm(pendingUnitForm.current||formBase);
+  pendingUnitForm.current=null;
+ },[formBase]);
  const dirty=view!=='difference'&&formFields.some(key=>String(form[key]??'')!==String(originalBase[key]??''));
  const monetaryDirty=view!=='difference'&&monetaryFields.some(key=>String(form[key]??'')!==String(originalBase[key]??''));
  const parsed=useMemo(()=>{
@@ -115,9 +121,15 @@ export default function CashflowSpreadsheet({client,team}){
   // Keep the selected edit column visible on a narrow screen.
   const width=Math.max(0,wrap.clientWidth-245);
   wrap.scrollLeft=Math.max(0,header.offsetLeft-245-Math.max(0,width/3));
- },[month,loading,fiscalYear]);
+ },[month,loading,fiscalYear,layout]);
 
- const confirmLeave=()=>!dirty||window.confirm('選択中の月に未保存の入力があります。保存せずに移動しますか？');
+ useEffect(()=>{
+  if(!dirty)return;
+  const warn=event=>{event.preventDefault();event.returnValue=''};
+  window.addEventListener('beforeunload',warn);
+  return ()=>window.removeEventListener('beforeunload',warn);
+ },[dirty]);
+ const confirmLeave=()=>!saving&&(!dirty||window.confirm('選択中の月に未保存の入力があります。保存せずに移動しますか？'));
  useEffect(()=>{setCashlessSplit('');setPayMonthMode('previous')},[month,view,unit]);
  const selectMonth=target=>{
   if(target===month||!confirmLeave())return;
@@ -128,8 +140,13 @@ export default function CashflowSpreadsheet({client,team}){
   setError('');setMessage('');setView(target);
  };
  const selectUnit=target=>{
-  if(target===unit||!confirmLeave())return;
-  setError('');setMessage('');setUnit(target);
+  if(target===unit||saving||loading)return;
+  try{
+   const converted=Object.fromEntries(monetaryFields.map(key=>[key,cashflowYenToInput(
+    cashflowCellToYen(form[key],unit,{signed:key==='opening_balance'||key==='reported_closing_balance'}),target)]));
+   pendingUnitForm.current={...form,...converted};
+   setError('');setMessage('');setUnit(target);
+  }catch(e){setError('単位を変更できません：'+e.message)}
  };
  const edit=(key,value)=>{setForm(prev=>({...prev,[key]:value}));setMessage('');setError('')};
  const fillZero=()=>{
@@ -289,7 +306,7 @@ export default function CashflowSpreadsheet({client,team}){
  const previousBalance=previous.reportedClosing??previous.closing;
  const reviewState=chosen?.status==='reviewed'&&!dirty;
  if(!canView)return null;
- return <div className="cashflow-sheet-page">
+ return <div className={'cashflow-sheet-page '+(layout==='month'?'cashflow-month-layout':'')}>
   <header className="cashflow-sheet-head">
    <div><h2>資金繰り表</h2><p>{fiscalYear}年9月〜{fiscalYear+1}年8月 ｜ 勘定項目を縦、月を横にした12か月一覧</p></div>
    <span>{owner?'オーナー管理':'制作：閲覧専用'}</span>
@@ -310,32 +327,49 @@ export default function CashflowSpreadsheet({client,team}){
     <button type="button" className={unit==='yen'?'active':''} onClick={()=>selectUnit('yen')}>円</button>
    </div>
   </div>
-  <p className="cashflow-sheet-help">{owner?'月の見出しを選ぶと、その月の列で直接入力できます。小計と月末残高は自動計算します。空欄の「—」と0円は別です。'+(view==='difference'?'差異は比較専用です。':'変更後は表の下にある「保存」を押してください。'):'制作権限は閲覧専用です。月ごとの計画・実績・差異を確認できます。変更・保存・確認済みへの更新はオーナーのみが行えます。'}{owner&&view==='actual'?' 「参考：アプリ登録売上・確定給与」は自動取得した計上額で、現預金収支には未加算です。':''}</p>
+  <div className="cashflow-month-controls">
+   <div className="cashflow-sheet-switch" role="group" aria-label="表の表示">
+    <button type="button" className={layout==='month'?'active':''} onClick={()=>setLayout('month')}>月ごとに入力</button>
+    <button type="button" className={layout==='year'?'active':''} onClick={()=>setLayout('year')}>12か月一覧</button>
+   </div>
+   <label>対象月 <input type="month" value={month} onChange={e=>{if(/^\d{4}-\d{2}$/.test(e.target.value))selectMonth(e.target.value)}} disabled={saving||loading}/></label>
+  </div>
+  {editable&&<div className="cashflow-save-bar">
+   <div><strong>{labelMonth(month)}・{view==='plan'?'計画':'実績'}（単位：{unit==='yen'?'円':'万円'}）</strong>
+    <small>{dirty?'未保存の変更あり':'保存済み内容を表示'} ／ 空欄がある合計は暫定値</small>
+    <span>計算上の月末残高 <b>{parsed.error?'入力を確認':yen(currentTotals.closing)}</b> ／ 照合差額 <b>{parsed.error?'—':yen(currentTotals.reconciliationDelta)}</b></span>
+   </div>
+   <button type="button" onClick={save} disabled={saving||loading||!!parsed.error||!dirty}>{saving?'保存中…':'この月を保存'}</button>
+   {parsed.error&&<p role="alert">{parsed.error}</p>}
+   {error&&<p role="alert">{error}</p>}
+   {message&&<p role="status">{message}</p>}
+  </div>}
+  <p className="cashflow-sheet-help">{owner?'対象月を選ぶと、その月の金額を入力できます。小計と月末残高は自動計算します。空欄の「—」と0円は別です。'+(view==='difference'?'差異は比較専用です。':'変更後は上の「この月を保存」を押してください。'):'制作権限は閲覧専用です。月ごとの計画・実績・差異を確認できます。変更・保存・確認済みへの更新はオーナーのみが行えます。'}{owner&&view==='actual'?' 「参考：アプリ登録売上・確定給与」は自動取得した計上額で、現預金収支には未加算です。':''}</p>
   <p className="cashflow-sheet-caution">STUDIO SNAKEの売上は「スタジオ売上（現金入金／キャッシュレス入金）」に記入してください。既存の「売上高」にスタジオ分が含まれている場合は、二重計上しないよう金額を振り分けてください。原本の基準計画はそのまま保持しています。</p>
   {linkedError&&<p className="cashflow-sheet-alert" role="alert">{linkedError}</p>}
   {loading?<div className="cashflow-sheet-loading">資金繰り表を読み込み中…</div>:
-  <div className="cashflow-sheet-scroll" ref={sheetRef} role="region" tabIndex={0} aria-label="12か月の資金繰り一覧">
+  <div className="cashflow-sheet-scroll" ref={sheetRef} role="region" tabIndex={0} aria-label={layout==='month'?'選択月の資金繰り入力':'12か月の資金繰り一覧'}>
    <table className="cashflow-sheet-table">
     <thead><tr>
      <th className="cashflow-sheet-label-cell">勘定項目</th>
-     {months.map(m=><th data-cashflow-month={m} className={m===month?'cashflow-sheet-selected':''} key={m}>
+     {visibleMonths.map(m=><th data-cashflow-month={m} className={m===month?'cashflow-sheet-selected':''} key={m}>
       <button type="button" onClick={()=>selectMonth(m)} aria-label={labelMonth(m)+(owner?'を編集':'を表示')}>{Number(m.slice(5))}月 <span>{m===month?'入力月':'選択'}</span></button>
      </th>)}
-     <th className="cashflow-sheet-annual">合計</th>
+     {layout==='year'&&<th className="cashflow-sheet-annual">合計</th>}
     </tr></thead>
     <tbody>
      <tr className="cashflow-sheet-status-row"><th className="cashflow-sheet-label-cell">確認状況</th>
-      {months.map(m=><td key={m} className={m===month?'cashflow-sheet-selected':''}>
+      {visibleMonths.map(m=><td key={m} className={m===month?'cashflow-sheet-selected':''}>
        {view==='difference'?'比較':(record(m,view)?.status==='reviewed'?'確認済':record(m,view)?'下書き':'未登録')}
       </td>)}
-      <td className="cashflow-sheet-annual">—</td>
+      {layout==='year'&&<td className="cashflow-sheet-annual">—</td>}
      </tr>
      {CASHFLOW_SHEET_ROWS.map((row,index)=>{
-      if(row.type==='section')return <tr className="cashflow-sheet-section" key={'section-'+index}><th colSpan={14}>{row.label}</th></tr>;
+      if(row.type==='section')return <tr className="cashflow-sheet-section" key={'section-'+index}><th colSpan={visibleMonths.length+(layout==='year'?2:1)}>{row.label}</th></tr>;
       const annualValue=annual(row);
       return <tr className={'cashflow-sheet-'+(row.kind||row.type)} key={row.key}>
        <th scope="row" className="cashflow-sheet-label-cell">{row.label}</th>
-       {months.map(m=>{
+       {visibleMonths.map(m=>{
         const editingThis=m===month&&cellInput(row);
         const value=cellFor(m,row);
         const className=[m===month?'cashflow-sheet-selected':'',value!==null&&value<0?'cashflow-sheet-negative':'',editingThis?'cashflow-sheet-editable':''].filter(Boolean).join(' ');
@@ -347,10 +381,10 @@ export default function CashflowSpreadsheet({client,team}){
           :<span title={value===null?'未入力':yen(value)}>{formatCell(value,unit,view==='difference')}</span>}
         </td>
        })}
-       <td className="cashflow-sheet-annual">
+       {layout==='year'&&<td className="cashflow-sheet-annual">
         {annualValue?.value!==null&&annualValue?.value!==undefined?
         <span title={annualValue.partial?'一部未入力の暫定合計です':'12か月分の合計'}>{formatCell(annualValue.value,unit,view==='difference')}{annualValue.partial&&<small> *</small>}</span>:'—'}
-       </td>
+       </td>}
       </tr>
      })}
     </tbody>
@@ -414,7 +448,7 @@ export default function CashflowSpreadsheet({client,team}){
     <button type="button" className="primary" onClick={save} disabled={saving||loading||!!parsed.error}>{saving?'保存中…':'この月の内容を保存'}</button>
     <button type="button" onClick={review} disabled={saving||loading||!active||dirty||reviewState||!currentTotals.complete}>確認済みにする</button>
    </div>
-   <details className="cashflow-sheet-notes" open>
+   <details className="cashflow-sheet-notes">
     <summary>根拠資料・照合・社長との協議メモ</summary>
     <div className="cashflow-sheet-notes-grid">
      <label>数値の根拠・参照資料<input maxLength={1000} value={form.source_note??''} onChange={e=>edit('source_note',e.target.value)} placeholder="例：銀行入出金明細、資金繰り表の基準計画"/></label>
