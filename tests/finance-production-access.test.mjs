@@ -42,7 +42,7 @@ test('member cashflow loads but does not allow saving or payroll-linked actions'
  assert.match(cash,/if\(!canView\|\|!team\?\.id\)return/);
  assert.match(cash,/const cellInput=\(row\)=>owner&&/);
  assert.match(cash,/const editable=owner&&view!=='difference'/);
- assert.match(cash,/\{owner&&view==='actual'&&<section className="cashflow-sheet-linked"/);
+ assert.match(cash,/\{owner&&view==='actual'&&showDetails&&<section className="cashflow-sheet-linked"/);
  assert.match(cash,/owner\?fetchCashflowLinkedReferences/);
  assert.match(cash,/制作：閲覧専用/);
  assert.match(rls,/for select to authenticated/);
