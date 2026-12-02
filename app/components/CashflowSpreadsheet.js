@@ -2,7 +2,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {CASHFLOW_KEYS,calculateCashflow,cashflowMonthList,cashflowYearStart,validateCashflowEntry,prepareCashflowMonthSave,yen} from './cashflow-model.mjs';
 import {CASHFLOW_SHEET_ROWS,cashflowSheetValue,cashflowSheetAnnualValue,cashflowCellToYen,cashflowYenToInput,cashflowYenToDisplay} from './cashflow-sheet-layout.mjs';
-import {fetchCashflowLinkedReferences,previousCashflowMonth,verifiedCarryover,salesAllocation,payrollPaymentSuggestion} from './cashflow-linked-actuals.mjs';
+import {fetchCashflowLinkedReferences,previousCashflowMonth,salesAllocation,payrollPaymentSuggestion} from './cashflow-linked-actuals.mjs';
 
 const currentJapanMonth=()=>{
  const p=new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit'}).formatToParts(new Date());
@@ -63,13 +63,14 @@ export default function CashflowSpreadsheet({client,team}){
  const records=useMemo(()=>new Map(entries.map(row=>[keyOf(String(row.month).slice(0,7),row.scenario),row])),[entries]);
  const record=(m,scenario)=>records.get(keyOf(m,scenario))||null;
  const active=view==='difference'?null:record(month,view);
- const priorActual=record(previousMonth(month),'actual');
- const carryCandidate=view==='actual'?verifiedCarryover(priorActual,active):null;
+ const priorMonthRow=view==='difference'?null:record(previousMonth(month),view);
+ const autoCarry=!!priorMonthRow;
+ const carryCandidate=autoCarry?calculateCashflow(priorMonthRow).closing:null;
  const originalBase=useMemo(()=>fromRow(active,unit),[active?.id,active?.updated_at,month,view,unit]);
  const formBase=useMemo(()=>({
   ...originalBase,
-  ...(carryCandidate!==null?{opening_balance:cashflowYenToInput(carryCandidate,unit)}:{})
- }),[originalBase,carryCandidate,unit]);
+  ...(autoCarry?{opening_balance:cashflowYenToInput(carryCandidate,unit)}:{})
+ }),[originalBase,carryCandidate,autoCarry,unit]);
  useEffect(()=>{
   setForm(pendingUnitForm.current||formBase);
   pendingUnitForm.current=null;
@@ -237,7 +238,7 @@ export default function CashflowSpreadsheet({client,team}){
    const response=await client.from('cashflow_monthly').upsert(payload,{onConflict:'team_id,month,scenario'});
    if(response.error)throw Error(response.error.message);
    await reload();
-   setMessage(labelMonth(month)+'の'+(view==='plan'?'計画':'実績')+'を下書き保存しました。');
+   setMessage(labelMonth(month)+'の'+(view==='plan'?'計画':'実績')+'を保存し、翌月以降の残高も自動更新しました。');
   }catch(e){setError('保存できませんでした：'+(e?.message||'原因不明'))}
   finally{setSaving(false)}
  };
@@ -334,6 +335,11 @@ export default function CashflowSpreadsheet({client,team}){
    </div>
    <label>対象月 <input type="month" value={month} onChange={e=>{if(/^\d{4}-\d{2}$/.test(e.target.value))selectMonth(e.target.value)}} disabled={saving||loading}/></label>
   </div>
+  {view!=='difference'&&<p className="cashflow-sheet-carry-note">
+   {autoCarry?'月初残高は前月の計算上の月末残高から自動設定します。前月を修正して保存すると、登録済みの翌月以降も連動します。'+(carryCandidate===null?' 前月の残高が計算できないため、現在は未入力です。':''):
+    '前月の登録がないため、この月の月初残高を入力してください。以降の連続した月は自動で引き継ぎます。'}
+   帳簿の残高は照合用として保持します。空欄がある計算は暫定値です。
+  </p>}
   {editable&&<div className="cashflow-save-bar">
    <div><strong>{labelMonth(month)}・{view==='plan'?'計画':'実績'}（単位：{unit==='yen'?'円':'万円'}）</strong>
     <small>{dirty?'未保存の変更あり':'保存済み内容を表示'} ／ 空欄がある合計は暫定値</small>
@@ -377,7 +383,7 @@ export default function CashflowSpreadsheet({client,team}){
          {editingThis?<input aria-label={labelMonth(m)+' '+row.label} type="number"
           step={unit==='man'?'0.0001':'1'} min={row.key==='opening_balance'||row.key==='reported_closing_balance'?undefined:0}
           inputMode="decimal" value={form[row.key]??''} placeholder="—"
-          onChange={e=>edit(row.key,e.target.value)} disabled={saving||loading}/>
+          onChange={e=>edit(row.key,e.target.value)} disabled={saving||loading||(row.key==='opening_balance'&&autoCarry)}/>
           :<span title={value===null?'未入力':yen(value)}>{formatCell(value,unit,view==='difference')}</span>}
         </td>
        })}
@@ -428,8 +434,7 @@ export default function CashflowSpreadsheet({client,team}){
      <small>給与の実際の振込月や控除後の支出額が異なる場合は、表の「従業員給与」へ正しい金額を入力してください。二重反映しません。</small>
     </div>
    </div>
-   {carryCandidate!==null&&<p className="cashflow-sheet-carry-note">前月実績の確認済み残高 {yen(carryCandidate)} を「前月繰越現金・預金」へ自動入力しました。保存すると当月実績に記録されます。</p>}
-   {carryCandidate===null&&(active?.opening_balance===null||active?.opening_balance===undefined)&&<p className="cashflow-sheet-carry-note">前月の実績残高が未確認のため、自動繰越は保留しています。最初の月は月初残高を手入力し、前月の実績を確認済みにすると次月以降に引き継げます。</p>}
+
   </section>}
   {editable?<section className="cashflow-sheet-edit-footer">
    <div className="cashflow-sheet-edit-title"><div><h3>{labelMonth(month)}の{view==='plan'?'資金計画':'資金実績'}</h3><p>{reviewState?'確認済み':active?'下書き・要照合':'未登録'}　／　{dirty?'未保存の変更あり':'保存済み内容を表示'}</p></div>
@@ -443,7 +448,7 @@ export default function CashflowSpreadsheet({client,team}){
    </div>
    {parsed.error&&<p className="cashflow-sheet-alert" role="alert">{parsed.error}</p>}
    <div className="cashflow-sheet-actions">
-    <button type="button" onClick={copyPrevious} disabled={!previous.reviewed||previousBalance===null||saving}>前月の確認済み残高を引き継ぐ</button>
+    <button type="button" onClick={copyPrevious} disabled={autoCarry||!previous.reviewed||previousBalance===null||saving}>前月の確認済み残高を引き継ぐ</button>
     <button type="button" onClick={fillZero} disabled={saving}>未入力の項目を0円にする</button>
     <button type="button" className="primary" onClick={save} disabled={saving||loading||!!parsed.error}>{saving?'保存中…':'この月の内容を保存'}</button>
     <button type="button" onClick={review} disabled={saving||loading||!active||dirty||reviewState||!currentTotals.complete}>確認済みにする</button>
