@@ -1,32 +1,29 @@
-TSA Event Sync Receiver v0.3.0 — guarded legacy event linking candidate
+TSA Event Sync Receiver v0.3.1 — one-event same-day approval
 
-REVIEW BEFORE INSTALLING ON PRODUCTION.
-A plugin update automatically switches the WordPress write mode to
-接続テストのみ (dry_run). A manager must re-enable publication after validation.
+Install only after the site backup is verified. Updating this plugin
+sets WordPress event update mode back to dry_run (接続テストのみ). Do NOT turn
+all event publishing back on until the new workflow has been tested.
 
-New in v0.3.0:
-- WordPress administrators can explicitly link an already published TEC event
-  to one Live House Manager event ID using Tools > TSA Event Sync.
-- The event title, local event date, START time, stored TEC UTC metadata and
-  Asia/Tokyo timezone must agree. An ID already mapped cannot be claimed.
-- Mapping does not modify any event content, flyer, status, date, or category.
-- The first signed app upsert after mapping only confirms matching source data,
-  without editing the WordPress post. Later updates use the exact same post ID.
-- Manual edits are still detected and block automatic overwrites.
-- WordPress admin capability, a CSRF nonce, and explicit confirmation required.
+New in v0.3.1:
+- Owners of the Live House Manager can open the same-day exception form.
+- WordPress administrators explicitly approve ONE new, DIFFERENT event for
+  a day on which a manually published event already exists.
+- Approval requires app UUID, event title, date, START, administrator nonce,
+  and explicit confirmation. Approval expires in 24h and is used only once.
+- It cannot override an existing event with the same title or START time.
+- Existing WordPress events are NEVER overwritten, remapped or deleted.
+- App's normal signed REST authentication and production publishing permission
+  requirements still apply. Permission applies only to exact UUID/title/date/START.
+- If the event has already been mapped, it uses the established mapping flow
+  instead. The old duplicate protection stays enabled.
+- A successful import consumes the exception; failed imports do not.
 
-IMPORTANT: A different event on the same date is NOT eligible for linking.
-Unmapped events sharing a date with manually managed posts still return
-tsa_sync_manual_day_collision until a separate exception workflow is approved.
+Retained in v0.3.1:
+- Existing manual event linking with title/date/START matching and first
+  read-only source confirmation.
+- No changes to the XO Slider.
+- Event update snapshot and integrity checks.
+- Refusal of unsafe or ambiguous duplicate matches.
 
-Other safety rules retained:
-- Only explicitly published app events are written.
-- Existing manual posts are never claimed automatically.
-- XO Slider/PICKUP stays manually managed.
-- New and updated TEC events must pass datetime, snapshot, flyer and
-  publish-state integrity checks.
-- Vercel Production requires its own explicit write switch.
-- Automatic writes must remain OFF until test and backup review.
-
-Tests: GitHub Actions WordPress sync tests include PHP syntax validation and
-isolated mock scenarios for safe mapping and source confirmation.
+Run GitHub WordPress sync tests and test one event before restoring global
+WordPress publication permissions.
