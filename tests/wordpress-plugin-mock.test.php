@@ -11,6 +11,7 @@ $GLOBALS['fake_failure']=''; $GLOBALS['next_post_id']=200; $GLOBALS['next_attach
 function err($code,$actual) {if (!($actual instanceof WP_Error) || $actual->get_error_code() !== $code) throw new Exception('expected '.$code.', got '.var_export($actual,true));}
 function add_action(){}
 function add_management_page(){}
+function current_user_can($cap){return ($GLOBALS['mock_is_admin']??true)===true;}
 function get_option($key,$fallback=''){return array_key_exists($key,$GLOBALS['options'])?$GLOBALS['options'][$key]:$fallback;}
 function add_option($key,$value){if(array_key_exists($key,$GLOBALS['options'])) return false; $GLOBALS['options'][$key]=$value;return true;}
 function update_option($key,$value){$GLOBALS['options'][$key]=$value;return true;}
@@ -132,5 +133,66 @@ test('non-test events cannot change canary stage',function()use($base){
     update_option('tsa_sync_single_external_id',$base['external_id']);
     foreach(array('created','updated','unpublished') as $stage)tsa_sync_canary_stage('different-external-id',$stage);
     check(!tsa_sync_canary_complete(),'unmatched ID does not unlock global mode');
+});
+
+test('administrator explicitly links exact existing manual event without editing its content',function()use($base){
+    tsa_reset();make_post(101,$base);delete_post_meta(101,'_tsa_sync_external_id');
+    delete_post_meta(101,'_tsa_sync_verified_start');delete_post_meta(101,'_tsa_sync_state_v1');
+    $before=get_post(101);$prior=tsa_sync_current_public_state(101);
+    $result=tsa_sync_link_manual_event(101,$base['external_id'],$base['title'],$base['event_date'],$base['start_time']);
+    check(is_array($result)&&$result['post_id']===101,'explicit link accepted');
+    check(get_post(101)->post_title===$before->post_title && get_post(101)->post_status===$before->post_status,'event unchanged');
+    check(tsa_sync_snapshot_is_unchanged(101,$prior),'exact pre-link state captured');
+    check(get_post_meta(101,'_tsa_sync_adopt_pending')==='1','pending source verification');
+    $first=run($base,601);
+    check(($first['operation']??'')==='adopted_baseline_only','first request only confirms link');
+    check(get_post_meta(101,'_tsa_sync_adopt_pending')==='','pending flag cleared');
+    check(get_post(101)->post_title===$before->post_title,'first sync makes no content change');
+    $updated=run(array_merge($base,array('title'=>'アプリから更新')),602);
+    check(($updated['operation']??'')==='updated' && $updated['post_id']===101,'later updates existing ID');
+});
+test('first linked request with wrong title cannot overwrite manual event',function()use($base){
+    tsa_reset();make_post(101,$base);delete_post_meta(101,'_tsa_sync_external_id');
+    delete_post_meta(101,'_tsa_sync_verified_start');delete_post_meta(101,'_tsa_sync_state_v1');
+    tsa_sync_link_manual_event(101,$base['external_id'],$base['title'],$base['event_date'],$base['start_time']);
+    $r=run(array_merge($base,array('title'=>'違う公演')),603);
+    err('tsa_sync_link_source_mismatch',$r);
+    check(get_post(101)->post_title===$base['title'],'title still intact');
+    check(get_post_meta(101,'_tsa_sync_adopt_pending')==='1','still pending');
+});
+test('pending linked event cannot be unpublished before matching baseline',function()use($base){
+    tsa_reset();make_post(101,$base);delete_post_meta(101,'_tsa_sync_external_id');
+    delete_post_meta(101,'_tsa_sync_verified_start');delete_post_meta(101,'_tsa_sync_state_v1');
+    tsa_sync_link_manual_event(101,$base['external_id'],$base['title'],$base['event_date'],$base['start_time']);
+    $r=run(array('external_id'=>$base['external_id'],'action'=>'unpublish'),604);
+    err('tsa_sync_link_confirmation_required',$r);
+    check(get_post(101)->post_status==='publish','kept published');
+});
+test('mapping rejects different title, wrong start, drafts and reused app ID',function()use($base){
+    tsa_reset();make_post(101,$base);delete_post_meta(101,'_tsa_sync_external_id');
+    delete_post_meta(101,'_tsa_sync_verified_start');delete_post_meta(101,'_tsa_sync_state_v1');
+    err('tsa_sync_link_details_mismatch',tsa_sync_link_manual_event(101,$base['external_id'],'無関係な公演',$base['event_date'],$base['start_time']));
+    err('tsa_sync_link_details_mismatch',tsa_sync_link_manual_event(101,$base['external_id'],$base['title'],$base['event_date'],'20:00'));
+    check(get_post_meta(101,'_tsa_sync_external_id')==='','no accidental link');
+    $GLOBALS['posts'][101]->post_status='draft';
+    err('tsa_sync_link_status',tsa_sync_link_manual_event(101,$base['external_id'],$base['title'],$base['event_date'],$base['start_time']));
+    $GLOBALS['posts'][101]->post_status='publish';
+    make_post(102,$base);
+    err('tsa_sync_link_id_taken',tsa_sync_link_manual_event(101,$base['external_id'],$base['title'],$base['event_date'],$base['start_time']));
+});
+test('non-admin cannot link WordPress posts',function()use($base){
+    tsa_reset();make_post(101,$base);delete_post_meta(101,'_tsa_sync_external_id');
+    $GLOBALS['mock_is_admin']=false;
+    err('tsa_sync_link_forbidden',tsa_sync_link_manual_event(101,$base['external_id'],$base['title'],$base['event_date'],$base['start_time']));
+    unset($GLOBALS['mock_is_admin']);
+    check(get_post_meta(101,'_tsa_sync_external_id')==='','no mapping written');
+});
+test('manually changed post after linking stays protected',function()use($base){
+    tsa_reset();make_post(101,$base);delete_post_meta(101,'_tsa_sync_external_id');
+    delete_post_meta(101,'_tsa_sync_verified_start');delete_post_meta(101,'_tsa_sync_state_v1');
+    tsa_sync_link_manual_event(101,$base['external_id'],$base['title'],$base['event_date'],$base['start_time']);
+    $GLOBALS['posts'][101]->post_content='WordPressで修正';
+    err('tsa_sync_link_source_mismatch',run($base,605));
+    check(get_post(101)->post_content==='WordPressで修正','manual change preserved');
 });
 echo 'PASS '.count($tests).' tests'.PHP_EOL;foreach($tests as $t)echo ' ✓ '.$t.PHP_EOL;
