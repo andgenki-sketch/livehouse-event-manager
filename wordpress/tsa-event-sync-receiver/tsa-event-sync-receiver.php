@@ -923,7 +923,7 @@ function tsa_sync_admin_page() {
     if ($error !== '') echo '<div class="notice notice-error"><p>' . esc_html($error) . '</p></div>';
     if ($link_notice !== '') echo '<div class="notice notice-success"><p>' . esc_html($link_notice) . '</p></div>';
     echo '<p><strong>プラグイン有効化：</strong>完了</p>';
-    echo '<div class="notice notice-warning"><p><strong>v0.2.9：</strong>更新直後は接続テストのみ。新規登録・更新・公開解除の一件テストをすべて成功させ、管理者が明示的に許可するまで全イベント連携は開始しません。既存の手動イベントは自動上書きしません。</p></div>';
+    echo '<div class="notice notice-warning"><p><strong>v0.3.0：</strong>更新直後は接続テストのみ。新規登録・更新・公開解除の一件テストをすべて成功させ、管理者が明示的に許可するまで全イベント連携は開始しません。既存の手動イベントは自動上書きしません。</p></div>';
     echo '<p><strong>署名用シークレット：</strong>' . (tsa_sync_configured() ? '設定済み' : '未設定') . '</p>';
     // Only administrators can see this short, non-secret HMAC fingerprint.
     // It allows comparison with Vercel's owner-only diagnostic, without copying
