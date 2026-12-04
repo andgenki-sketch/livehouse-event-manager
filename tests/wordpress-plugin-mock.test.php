@@ -195,4 +195,63 @@ test('manually changed post after linking stays protected',function()use($base){
     err('tsa_sync_link_source_mismatch',run($base,605));
     check(get_post(101)->post_content==='WordPressで修正','manual change preserved');
 });
+
+test('same-day separate event requires explicit administrator approval',function()use($base){
+  tsa_reset();make_post(101,$base);delete_post_meta(101,'_tsa_sync_external_id');
+  $incoming=array_merge($base,array('external_id'=>'22222222-2222-2222-2222-222222222222','title'=>'夜の別公演','start_time'=>'20:00'));
+  $r=run($incoming,710);err('tsa_sync_manual_day_collision',$r);
+  $a=tsa_sync_approve_same_day_event($incoming['external_id'],$incoming['title'],$incoming['event_date'],$incoming['start_time']);
+  check(is_array($a),'approved');
+  $r=run($incoming,711);
+  check(($r['operation']??'')==='created','new post created');
+  check($r['post_id']!==101,'different post ID');
+  check(get_post(101)->post_title===$base['title'] && get_post(101)->post_status==='publish','manual event unchanged');
+  check(get_option(tsa_sync_same_day_key($incoming['external_id']),null)===null,'one-time approval consumed');
+  check(count(array_filter($GLOBALS['posts'],fn($p)=>$p->post_type==='tribe_events'))===2,'both performances coexist');
+});
+test('same-day approval rejects same title or exact START as existing event',function()use($base){
+  tsa_reset();make_post(101,$base);delete_post_meta(101,'_tsa_sync_external_id');
+  $id='22222222-2222-2222-2222-222222222222';
+  err('tsa_sync_same_day_conflict',tsa_sync_approve_same_day_event($id,$base['title'],$base['event_date'],'20:00'));
+  err('tsa_sync_same_day_conflict',tsa_sync_approve_same_day_event($id,'別公演',$base['event_date'],$base['start_time']));
+  check(get_option(tsa_sync_same_day_key($id),null)===null,'no approval');
+});
+test('same-day permission is scoped to matching ID title date and START, and expires',function()use($base){
+  tsa_reset();make_post(101,$base);delete_post_meta(101,'_tsa_sync_external_id');
+  $p=array_merge($base,array('external_id'=>'22222222-2222-2222-2222-222222222222','title'=>'夜の別公演','start_time'=>'20:00'));
+  tsa_sync_approve_same_day_event($p['external_id'],$p['title'],$p['event_date'],$p['start_time']);
+  check(!tsa_sync_same_day_is_approved(array_merge($p,array('title'=>'他の公演'))),'title mismatch');
+  check(!tsa_sync_same_day_is_approved(array_merge($p,array('start_time'=>'21:00'))),'start mismatch');
+  check(!tsa_sync_same_day_is_approved(array_merge($p,array('external_id'=>'33333333-3333-3333-3333-333333333333'))),'ID mismatch');
+  $v=get_option(tsa_sync_same_day_key($p['external_id']));
+  $v['expires']=time()-1;
+  update_option(tsa_sync_same_day_key($p['external_id']),$v);
+  check(!tsa_sync_same_day_is_approved($p),'expired');
+  err('tsa_sync_manual_day_collision',run($p,712));
+});
+test('same-day approval requires site administrator and cannot target mapped event',function()use($base){
+  tsa_reset();make_post(101,$base);delete_post_meta(101,'_tsa_sync_external_id');
+  $id='22222222-2222-2222-2222-222222222222';
+  $GLOBALS['mock_is_admin']=false;
+  err('tsa_sync_same_day_forbidden',tsa_sync_approve_same_day_event($id,'別公演',$base['event_date'],'20:00'));
+  unset($GLOBALS['mock_is_admin']);
+  make_post(102,array_merge($base,array('external_id'=>$id,'title'=>'別公演','start_time'=>'20:00')));
+  err('tsa_sync_same_day_mapped',tsa_sync_approve_same_day_event($id,'別公演',$base['event_date'],'20:00'));
+});
+test('same-day approval needs actual existing manual date and rejects missing TEC start metadata',function()use($base){
+  tsa_reset();
+  $id='22222222-2222-2222-2222-222222222222';
+  err('tsa_sync_same_day_conflict',tsa_sync_approve_same_day_event($id,'別公演',$base['event_date'],'20:00'));
+  make_post(101,$base);delete_post_meta(101,'_tsa_sync_external_id');
+  delete_post_meta(101,'_EventStartDate');
+  err('tsa_sync_same_day_conflict',tsa_sync_approve_same_day_event($id,'別公演',$base['event_date'],'20:00'));
+});
+test('same-day explicit authorization does not affect other unapproved events',function()use($base){
+  tsa_reset();make_post(101,$base);delete_post_meta(101,'_tsa_sync_external_id');
+  $id='22222222-2222-2222-2222-222222222222';
+  tsa_sync_approve_same_day_event($id,'夜の別公演',$base['event_date'],'20:00');
+  $wrong=array_merge($base,array('external_id'=>'33333333-3333-3333-3333-333333333333','title'=>'第3公演','start_time'=>'22:00'));
+  err('tsa_sync_manual_day_collision',run($wrong,713));
+  check(get_post(101)->post_title===$base['title'],'untouched');
+});
 echo 'PASS '.count($tests).' tests'.PHP_EOL;foreach($tests as $t)echo ' ✓ '.$t.PHP_EOL;
