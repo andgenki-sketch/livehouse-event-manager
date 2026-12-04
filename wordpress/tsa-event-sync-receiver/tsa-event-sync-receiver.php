@@ -2,7 +2,7 @@
 /**
  * Plugin Name: TSA Event Sync Receiver
  * Description: Authenticated livehouse event sync with a safe dry-run default and single-event test mode.
- * Version: 0.3.1
+ * Version: 0.3.2
  * Requires PHP: 7.4
  */
 if (!defined('ABSPATH')) { exit; }
@@ -27,9 +27,9 @@ function tsa_sync_configured() {
 // an older version was left in single-event or global write mode.
 // Re-enabling requires a deliberate administrator action after inspection.
 add_action('init', function () {
-    if (get_option('tsa_sync_safety_version', '') === '0.3.1') { return; }
+    if (get_option('tsa_sync_safety_version', '') === '0.3.2') { return; }
     update_option('tsa_sync_write_mode', 'dry_run', false);
-    update_option('tsa_sync_safety_version', '0.3.1', false);
+    update_option('tsa_sync_safety_version', '0.3.2', false);
 }, 0);
 
 // Verify TEC's actual saved metadata (not just the input payload) BEFORE
@@ -321,6 +321,35 @@ function tsa_sync_receive_event($request) {
  * A pending flag forces a matching signed source payload to establish the
  * first synchronization baseline before any subsequent update is allowed.
  */
+
+/**
+ * Legacy manual TEC events were stored as all-day (00:00–23:59:59).
+ * Their public START is displayed from the theme's wpos_event['open'].
+ * This narrow validation is ONLY for adopting an existing, published post;
+ * it never changes TEC dates, public content, thumbnail or event status.
+ */
+function tsa_sync_legacy_all_day_matches($post_id, $title, $date, $start) {
+    $post=get_post($post_id);
+    if (!$post || $post->post_type!=='tribe_events' || $post->post_status!=='publish' ||
+        trim(wp_strip_all_tags($post->post_title)) !== trim($title) ||
+        !is_string($date) || !preg_match('/^\\d{4}-\\d{2}-\\d{2}$/D',$date) ||
+        !is_string($start) || !preg_match('/^(?:[01]\\d|2[0-3]):[0-5]\\d$/D',$start)) return false;
+    $state=tsa_sync_current_public_state($post_id);
+    if (!$state || $state['start']!==$date.' 00:00:00' ||
+        $state['end']!==$date.' 23:59:59' ||
+        !in_array(strtolower($state['all_day']),array('1','yes','true','on','enabled','enable','y'),true) ||
+        !in_array($state['timezone'],array('UTC+9','Asia/Tokyo'),true)) return false;
+    $tz=new DateTimeZone('+09:00');
+    $start_utc=(new DateTimeImmutable($state['start'],$tz))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+    $end_utc=(new DateTimeImmutable($state['end'],$tz))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+    if ($state['start_utc']!==$start_utc || $state['end_utc']!==$end_utc) return false;
+    $theme=get_post_meta($post_id,'wpos_event',true);
+    if (!is_array($theme) || !isset($theme['open']) || !is_string($theme['open'])) return false;
+    // Preserve exact public START. Do not substitute 'theme_start', which may
+    // be missing on older hand-entered events.
+    return preg_match('/(?:^|\\s)start\\s+'.preg_quote($start,'/').'\\s*$/i',trim($theme['open']))===1;
+}
+
 function tsa_sync_link_manual_event($post_id, $external_id, $expected_title, $expected_date, $expected_start) {
     if (!current_user_can('manage_options')) {
         return new WP_Error('tsa_sync_link_forbidden', 'Administrator permission required', array('status'=>403));
@@ -355,11 +384,14 @@ function tsa_sync_link_manual_event($post_id, $external_id, $expected_title, $ex
     }
     $actual_start = get_post_meta($post_id, '_EventStartDate', true);
     $actual_end = get_post_meta($post_id, '_EventEndDate', true);
-    if (trim(wp_strip_all_tags($post->post_title)) !== trim($expected_title) ||
-        $actual_start !== $expected_date . ' ' . $expected_start . ':00' ||
-        !is_string($actual_end) || $actual_end === '' ||
-        !tsa_sync_event_dates_match($post_id, $actual_start, $actual_end)) {
-        return new WP_Error('tsa_sync_link_details_mismatch', 'WordPress title, date, start time or TEC timezone differs from the app', array('status'=>409));
+    $regular_match = trim(wp_strip_all_tags($post->post_title)) === trim($expected_title) &&
+        $actual_start === $expected_date . ' ' . $expected_start . ':00' &&
+        is_string($actual_end) && $actual_end !== '' &&
+        tsa_sync_event_dates_match($post_id, $actual_start, $actual_end);
+    $legacy_match = !$regular_match &&
+        tsa_sync_legacy_all_day_matches($post_id, $expected_title, $expected_date, $expected_start);
+    if (!$regular_match && !$legacy_match) {
+        return new WP_Error('tsa_sync_link_details_mismatch', 'WordPress title, public START, date or TEC integrity differs from the app', array('status'=>409));
     }
     $snapshot = tsa_sync_current_public_state($post_id);
     if (!$snapshot || $snapshot['status'] !== 'publish') {
@@ -371,6 +403,7 @@ function tsa_sync_link_manual_event($post_id, $external_id, $expected_title, $ex
     update_post_meta($post_id, '_tsa_sync_verified_start', $actual_start);
     update_post_meta($post_id, '_tsa_sync_state_v1', $snapshot);
     update_post_meta($post_id, '_tsa_sync_adopt_pending', '1');
+    if ($legacy_match) update_post_meta($post_id, '_tsa_sync_legacy_all_day', array('title'=>$expected_title,'date'=>$expected_date,'start'=>$expected_start));
     if (get_post_meta($post_id, '_tsa_sync_external_id', true) !== $external_id ||
         !tsa_sync_snapshot_is_unchanged($post_id, $snapshot) ||
         get_post_meta($post_id, '_tsa_sync_adopt_pending', true) !== '1') {
@@ -378,6 +411,7 @@ function tsa_sync_link_manual_event($post_id, $external_id, $expected_title, $ex
         delete_post_meta($post_id, '_tsa_sync_verified_start');
         delete_post_meta($post_id, '_tsa_sync_state_v1');
         delete_post_meta($post_id, '_tsa_sync_adopt_pending');
+        delete_post_meta($post_id, '_tsa_sync_legacy_all_day');
         return new WP_Error('tsa_sync_link_storage', 'Mapping could not be verified', array('status'=>502));
     }
     return array('post_id'=>$post_id, 'external_id'=>$external_id, 'status'=>'pending_source_confirmation');
@@ -550,16 +584,40 @@ function tsa_sync_update_mapped_event($post_id, $id, $data, $tec, $expected_star
     if (get_post_meta($post_id, '_tsa_sync_adopt_pending', true) === '1') {
         // Source confirmation is read-only: mismatched events can never claim
         // or overwrite this human-maintained WordPress post.
+        $legacy=get_post_meta($post_id,'_tsa_sync_legacy_all_day',true);
+        $valid_legacy=is_array($legacy) && isset($legacy['title'],$legacy['date'],$legacy['start']) &&
+            $legacy['title']===$data['title'] &&
+            $legacy['date']===$data['event_date'] &&
+            $legacy['start']===$data['start_time'] &&
+            tsa_sync_legacy_all_day_matches($post_id,$legacy['title'],$legacy['date'],$legacy['start']);
+        $valid_regular=$current['start']===$expected_start &&
+            tsa_sync_event_dates_match($post_id,$current['start'],$current['end']);
         if ($current['status'] !== 'publish' ||
             !tsa_sync_snapshot_is_unchanged($post_id, $current) ||
             $current['title'] !== $expected['title'] ||
-            $current['start'] !== $expected_start ||
-            !tsa_sync_event_dates_match($post_id, $current['start'], $current['end'])) {
+            !(is_array($legacy) ? $valid_legacy : $valid_regular)) {
             return new WP_Error('tsa_sync_link_source_mismatch', 'App event does not match the linked WordPress title and START; no changes made', array('status'=>409));
         }
         delete_post_meta($post_id, '_tsa_sync_adopt_pending');
         return rest_ensure_response(array('accepted'=>true,'dry_run'=>false,'action'=>'upsert',
             'operation'=>'adopted_baseline_only','mapping_status'=>'mapped','external_id'=>$id,'post_id'=>$post_id));
+    }
+    // Older all-day events remain READ-ONLY after adoption. Updating their
+    // TEC dates or flyer would silently replace hand-maintained public data.
+    // A future explicit migration can convert them to normal synced events.
+    $legacy=get_post_meta($post_id,'_tsa_sync_legacy_all_day',true);
+    if (is_array($legacy)) {
+        if (!tsa_sync_snapshot_is_unchanged($post_id,$current)) {
+            return new WP_Error('tsa_sync_manual_edit_conflict','WordPress legacy event changed; manual review required',array('status'=>409));
+        }
+        if (!isset($legacy['title'],$legacy['date'],$legacy['start']) ||
+            $data['title']!==$legacy['title'] || $data['event_date']!==$legacy['date'] ||
+            $data['start_time']!==$legacy['start'] ||
+            !tsa_sync_legacy_all_day_matches($post_id,$legacy['title'],$legacy['date'],$legacy['start'])) {
+            return new WP_Error('tsa_sync_legacy_read_only','Legacy all-day post requires explicit migration before app edits',array('status'=>409));
+        }
+        return rest_ensure_response(array('accepted'=>true,'dry_run'=>false,'action'=>'upsert',
+            'operation'=>'legacy_read_only','mapping_status'=>'mapped','external_id'=>$id,'post_id'=>$post_id));
     }
     $saved = get_post_meta($post_id, '_tsa_sync_state_v1', true);
     if (!is_array($saved)) {
@@ -714,6 +772,9 @@ function tsa_sync_write_event($data, $request) {
             return new WP_Error('tsa_sync_link_confirmation_required', 'First confirm this mapping with a matching published app event', array('status'=>409));
         }
         if ($data['action'] === 'unpublish') {
+            if ($post_id && is_array(get_post_meta($post_id,'_tsa_sync_legacy_all_day',true))) {
+                return new WP_Error('tsa_sync_legacy_read_only', 'Legacy all-day event requires manual review before unpublishing', array('status'=>409));
+            }
             if ($post_id) {
                 $prior = get_post_meta($post_id, '_tsa_sync_state_v1', true);
                 if (is_array($prior) && !tsa_sync_snapshot_is_unchanged($post_id, tsa_sync_current_public_state($post_id))) {
@@ -1023,7 +1084,7 @@ function tsa_sync_admin_page() {
     if ($link_notice !== '') echo '<div class="notice notice-success"><p>' . esc_html($link_notice) . '</p></div>';
     if ($same_day_notice !== '') echo '<div class="notice notice-success"><p>' . esc_html($same_day_notice) . '</p></div>';
     echo '<p><strong>プラグイン有効化：</strong>完了</p>';
-    echo '<div class="notice notice-warning"><p><strong>v0.3.1：</strong>更新直後は接続テストのみ。新規登録・更新・公開解除の一件テストをすべて成功させ、管理者が明示的に許可するまで全イベント連携は開始しません。既存の手動イベントは自動上書きしません。</p></div>';
+    echo '<div class="notice notice-warning"><p><strong>v0.3.2：</strong>更新直後は接続テストのみ。新規登録・更新・公開解除の一件テストをすべて成功させ、管理者が明示的に許可するまで全イベント連携は開始しません。既存の手動イベントは自動上書きしません。</p></div>';
     echo '<p><strong>署名用シークレット：</strong>' . (tsa_sync_configured() ? '設定済み' : '未設定') . '</p>';
     // Only administrators can see this short, non-secret HMAC fingerprint.
     // It allows comparison with Vercel's owner-only diagnostic, without copying
