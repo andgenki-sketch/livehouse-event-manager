@@ -1,29 +1,26 @@
-TSA Event Sync Receiver v0.3.1 — one-event same-day approval
+TSA Event Sync Receiver v0.3.2 — safe legacy all-day event adoption
 
-Install only after the site backup is verified. Updating this plugin
-sets WordPress event update mode back to dry_run (接続テストのみ). Do NOT turn
-all event publishing back on until the new workflow has been tested.
+Install only after taking a WordPress backup. On upgrade the plugin
+resets publishing to dry_run (接続テストのみ). Never immediately re-enable
+all-event publishing without validating the site.
 
-New in v0.3.1:
-- Owners of the Live House Manager can open the same-day exception form.
-- WordPress administrators explicitly approve ONE new, DIFFERENT event for
-  a day on which a manually published event already exists.
-- Approval requires app UUID, event title, date, START, administrator nonce,
-  and explicit confirmation. Approval expires in 24h and is used only once.
-- It cannot override an existing event with the same title or START time.
-- Existing WordPress events are NEVER overwritten, remapped or deleted.
-- App's normal signed REST authentication and production publishing permission
-  requirements still apply. Permission applies only to exact UUID/title/date/START.
-- If the event has already been mapped, it uses the established mapping flow
-  instead. The old duplicate protection stays enabled.
-- A successful import consumes the exception; failed imports do not.
+New in v0.3.2:
+- Existing hand-entered The Events Calendar all-day events can be
+  explicitly linked to the same app event by a WordPress administrator.
+- Require EXACT public title, date and START. The legacy TEC post must
+  have local timestamps 00:00:00 through 23:59:59, all_day=yes,
+  UTC+9 or Asia/Tokyo timezone, consistent UTC companion metadata,
+  and a wpos_event['open'] value ending in "start HH:MM" matching the app.
+- Never change the linked event content, dates, timezone, taxonomy,
+  flyer or published status on the initial link or first app confirmation.
+- Such legacy posts remain READ-ONLY even after linking: subsequent
+  app updates/unpublishing are rejected until a separately approved
+  migration converts legacy date metadata into true timed events.
+- WordPress manual changes after linking still block sync.
 
-Retained in v0.3.1:
-- Existing manual event linking with title/date/START matching and first
-  read-only source confirmation.
-- No changes to the XO Slider.
-- Event update snapshot and integrity checks.
-- Refusal of unsafe or ambiguous duplicate matches.
-
-Run GitHub WordPress sync tests and test one event before restoring global
-WordPress publication permissions.
+Retained:
+- Normal timed events may be linked and updated in place.
+- Same-day separate event per-ID admin approvals, expiry, collision guard.
+- Signed connection, duplicate event mapping protection, canary gate,
+  all-site publication safety gates.
+- XO Slider/PICKUP is not managed by app.
