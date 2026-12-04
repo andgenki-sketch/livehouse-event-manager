@@ -1284,3 +1284,16 @@ header{background:#fff;border:1px solid #e5e9f0;border-radius:12px;padding:12px 
 .cashflow-sheet-table td.cashflow-sheet-negative input{color:#df2323}
 
 .cashflow-sheet-page:not(.cashflow-month-layout) .cashflow-sheet-scroll{max-height:none}
+
+
+/* Event detail action buttons must never squeeze into vertical letter columns.
+   Keep Edit reachable first, with WordPress administrative actions wrapping below. */
+.workspace{grid-template-columns:minmax(0,1fr) minmax(300px,360px)}
+.workspace>.calendar,.workspace>.detail{min-width:0}
+.detail .event-detail-actions{display:flex;flex-direction:column;align-items:stretch;gap:12px;margin-bottom:14px;min-width:0}
+.detail .event-detail-actions h2{min-width:0;max-width:100%;overflow-wrap:anywhere;font-size:19px;line-height:1.4;margin:0}
+.detail .event-detail-action-buttons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;width:100%;min-width:0}
+.detail .event-detail-action-buttons button{min-width:0;width:100%;height:auto;min-height:38px;padding:9px 7px;white-space:normal;overflow-wrap:anywhere;word-break:normal;line-height:1.45;text-align:center;font-size:11px;cursor:pointer}
+.detail .event-detail-action-buttons .event-detail-edit-button{grid-row:1;grid-column:1/-1;background:#1266e8;border-color:#1266e8;color:#fff;font-weight:800;font-size:14px}
+@media(max-width:1000px){.workspace{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:420px){.detail .event-detail-action-buttons{grid-template-columns:minmax(0,1fr)}.detail .event-detail-action-buttons .event-detail-edit-button{grid-column:1}}
