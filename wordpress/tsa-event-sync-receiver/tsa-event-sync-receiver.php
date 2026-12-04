@@ -2,7 +2,7 @@
 /**
  * Plugin Name: TSA Event Sync Receiver
  * Description: Authenticated livehouse event sync with a safe dry-run default and single-event test mode.
- * Version: 0.3.0
+ * Version: 0.3.1
  * Requires PHP: 7.4
  */
 if (!defined('ABSPATH')) { exit; }
@@ -27,9 +27,9 @@ function tsa_sync_configured() {
 // an older version was left in single-event or global write mode.
 // Re-enabling requires a deliberate administrator action after inspection.
 add_action('init', function () {
-    if (get_option('tsa_sync_safety_version', '') === '0.3.0') { return; }
+    if (get_option('tsa_sync_safety_version', '') === '0.3.1') { return; }
     update_option('tsa_sync_write_mode', 'dry_run', false);
-    update_option('tsa_sync_safety_version', '0.3.0', false);
+    update_option('tsa_sync_safety_version', '0.3.1', false);
 }, 0);
 
 // Verify TEC's actual saved metadata (not just the input payload) BEFORE
@@ -119,6 +119,84 @@ function tsa_sync_day_has_manual_event($date) {
     return false;
 }
 
+
+/**
+ * One-event, one-use authorization for a genuinely DIFFERENT event on a day
+ * already containing a manually entered event. This never claims or modifies
+ * the existing post. No general same-day override exists.
+ */
+function tsa_sync_same_day_key($external_id) {
+    return 'tsa_sync_same_day_' . hash('sha256', $external_id);
+}
+function tsa_sync_same_day_candidates($date) {
+    $matches = get_posts(array(
+        'post_type'=>'tribe_events',
+        'post_status'=>array('publish','future','draft','pending','private','trash'),
+        'numberposts'=>200, 'fields'=>'ids',
+        'meta_query'=>array(array(
+            'key'=>'_EventStartDate',
+            'value'=>array($date.' 00:00:00',$date.' 23:59:59'),
+            'compare'=>'BETWEEN','type'=>'CHAR',
+        )),
+        'suppress_filters'=>true,
+    ));
+    return $matches;
+}
+function tsa_sync_same_day_distinct($title, $date, $start) {
+    if (!is_string($start) || !preg_match('/^(?:[01]\\d|2[0-3]):[0-5]\\d$/D', $start)) return false;
+    $posts = tsa_sync_same_day_candidates($date);
+    // Saturated search is not a reliable uniqueness check.
+    if (!$posts || count($posts) >= 200) return false;
+    foreach ($posts as $post_id) {
+        $p = get_post($post_id);
+        if (!$p || $p->post_type !== 'tribe_events') return false;
+        $post_start = get_post_meta($post_id, '_EventStartDate', true);
+        // A manually entered event with missing start metadata needs review.
+        if (!is_string($post_start) || $post_start === '') return false;
+        if (trim(wp_strip_all_tags($p->post_title)) === trim($title) ||
+            $post_start === $date.' '.$start.':00') return false;
+    }
+    return true;
+}
+function tsa_sync_same_day_is_approved($data) {
+    if (!is_array($data) || !isset($data['external_id'],$data['title'],$data['event_date'],$data['start_time'])) return false;
+    $stored = get_option(tsa_sync_same_day_key($data['external_id']), null);
+    return is_array($stored) &&
+        isset($stored['expires'],$stored['title'],$stored['date'],$stored['start']) &&
+        is_numeric($stored['expires']) && (int)$stored['expires'] > time() &&
+        hash_equals((string)$stored['title'], (string)$data['title']) &&
+        hash_equals((string)$stored['date'], (string)$data['event_date']) &&
+        hash_equals((string)$stored['start'], (string)$data['start_time']) &&
+        tsa_sync_same_day_distinct($data['title'], $data['event_date'], $data['start_time']);
+}
+function tsa_sync_approve_same_day_event($id, $title, $date, $start) {
+    if (!current_user_can('manage_options')) {
+        return new WP_Error('tsa_sync_same_day_forbidden','Administrator permission required',array('status'=>403));
+    }
+    if (!is_string($id) || !preg_match('/^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/D',$id) ||
+        !is_string($title) || trim($title)==='' || strlen($title)>1200 ||
+        !is_string($date) || !preg_match('/^\\d{4}-\\d{2}-\\d{2}$/D',$date) ||
+        !checkdate((int)substr($date,5,2),(int)substr($date,8,2),(int)substr($date,0,4)) ||
+        !is_string($start) || !preg_match('/^(?:[01]\\d|2[0-3]):[0-5]\\d$/D',$start)) {
+        return new WP_Error('tsa_sync_same_day_invalid','ID, title, date and START are required',array('status'=>400));
+    }
+    $mapped = get_posts(array(
+        'post_type'=>'tribe_events',
+        'post_status'=>array('publish','future','draft','pending','private','trash'),
+        'numberposts'=>2,'fields'=>'ids','meta_key'=>'_tsa_sync_external_id',
+        'meta_value'=>$id,'suppress_filters'=>true,
+    ));
+    if ($mapped) return new WP_Error('tsa_sync_same_day_mapped','Event is already mapped to WordPress',array('status'=>409));
+    if (!tsa_sync_day_has_manual_event($date) || !tsa_sync_same_day_distinct($title,$date,$start)) {
+        return new WP_Error('tsa_sync_same_day_conflict','A distinct existing event on this date could not be verified',array('status'=>409));
+    }
+    $value=array('title'=>trim($title),'date'=>$date,'start'=>$start,'expires'=>time()+86400);
+    update_option(tsa_sync_same_day_key($id),$value,false);
+    $saved=get_option(tsa_sync_same_day_key($id),null);
+    if ($saved !== $value) return new WP_Error('tsa_sync_same_day_save','Could not save the one-event approval',array('status'=>502));
+    return array('external_id'=>$id,'expires'=>$value['expires']);
+}
+
 /**
  * A production-wide write mode can only be enabled AFTER a complete one-event
  * create -> update -> unpublish canary. All 3 stages are persisted for the
@@ -201,7 +279,7 @@ function tsa_sync_receive_event($request) {
             }
         }
     }
-    if ($match === 'none' && $data['action'] === 'upsert' && tsa_sync_day_has_manual_event($data['event_date'])) {
+    if ($match === 'none' && $data['action'] === 'upsert' && tsa_sync_day_has_manual_event($data['event_date']) && !tsa_sync_same_day_is_approved($data)) {
         return new WP_Error('tsa_sync_manual_day_collision', 'Existing manual event on the same date requires review', array('status'=>409));
     }
     // Opt-in gate: even a valid signed request is always dry-run by default.
@@ -681,7 +759,7 @@ function tsa_sync_write_event($data, $request) {
                 }
             }
         }
-        if (!$post_id && tsa_sync_day_has_manual_event($data['event_date'])) {
+        if (!$post_id && tsa_sync_day_has_manual_event($data['event_date']) && !tsa_sync_same_day_is_approved($data)) {
             return new WP_Error('tsa_sync_manual_day_collision', 'Existing manual event on the same date requires review', array('status'=>409));
         }
         // No invented public start times. The owner must set START before publishing.
@@ -813,6 +891,8 @@ function tsa_sync_write_event($data, $request) {
             wp_update_post(array('ID'=>$post_id, 'post_status'=>'draft'), true);
             return new WP_Error('tsa_sync_snapshot_initial','Cannot persist new event tracking; moved to draft',array('status'=>502));
         }
+        // Consume the exception only after a new post passed ALL integrity checks.
+        delete_option(tsa_sync_same_day_key($id));
         if (get_option('tsa_sync_write_mode', 'dry_run') === 'single') {
             update_option('tsa_sync_single_succeeded', 'yes', false);
             tsa_sync_canary_stage($id, 'created');
@@ -898,6 +978,25 @@ function tsa_sync_admin_page() {
             }
         }
     }
+    $same_day_notice = '';
+    if (isset($_POST['tsa_sync_approve_same_day'])) {
+        check_admin_referer('tsa_sync_approve_same_day');
+        if (!isset($_POST['tsa_sync_same_day_ack'])) {
+            $error = '別公演であることを確認してチェックしてください。';
+        } else {
+            $approval = tsa_sync_approve_same_day_event(
+                isset($_POST['tsa_sync_same_day_external_id']) ? sanitize_text_field(wp_unslash($_POST['tsa_sync_same_day_external_id'])) : '',
+                isset($_POST['tsa_sync_same_day_title']) ? sanitize_text_field(wp_unslash($_POST['tsa_sync_same_day_title'])) : '',
+                isset($_POST['tsa_sync_same_day_date']) ? sanitize_text_field(wp_unslash($_POST['tsa_sync_same_day_date'])) : '',
+                isset($_POST['tsa_sync_same_day_start']) ? sanitize_text_field(wp_unslash($_POST['tsa_sync_same_day_start'])) : ''
+            );
+            if (is_wp_error($approval)) {
+                $error = '別公演の承認を拒否しました（' . $approval->get_error_code() . '）。';
+            } else {
+                $same_day_notice = '別公演1件の新規公開を24時間だけ許可しました。アプリの同じイベントを再送してください。承認は新規作成成功後に消費されます。';
+            }
+        }
+    }
     if (isset($_POST['tsa_sync_save_mode'])) {
         check_admin_referer('tsa_sync_save_mode');
         $requested = isset($_POST['tsa_sync_mode']) ? sanitize_key(wp_unslash($_POST['tsa_sync_mode'])) : 'dry_run';
@@ -922,8 +1021,9 @@ function tsa_sync_admin_page() {
     echo '<div class="wrap"><h1>TSA Event Sync / 公開設定</h1>';
     if ($error !== '') echo '<div class="notice notice-error"><p>' . esc_html($error) . '</p></div>';
     if ($link_notice !== '') echo '<div class="notice notice-success"><p>' . esc_html($link_notice) . '</p></div>';
+    if ($same_day_notice !== '') echo '<div class="notice notice-success"><p>' . esc_html($same_day_notice) . '</p></div>';
     echo '<p><strong>プラグイン有効化：</strong>完了</p>';
-    echo '<div class="notice notice-warning"><p><strong>v0.3.0：</strong>更新直後は接続テストのみ。新規登録・更新・公開解除の一件テストをすべて成功させ、管理者が明示的に許可するまで全イベント連携は開始しません。既存の手動イベントは自動上書きしません。</p></div>';
+    echo '<div class="notice notice-warning"><p><strong>v0.3.1：</strong>更新直後は接続テストのみ。新規登録・更新・公開解除の一件テストをすべて成功させ、管理者が明示的に許可するまで全イベント連携は開始しません。既存の手動イベントは自動上書きしません。</p></div>';
     echo '<p><strong>署名用シークレット：</strong>' . (tsa_sync_configured() ? '設定済み' : '未設定') . '</p>';
     // Only administrators can see this short, non-secret HMAC fingerprint.
     // It allows comparison with Vercel's owner-only diagnostic, without copying
@@ -976,6 +1076,24 @@ function tsa_sync_admin_page() {
     echo '<p><label><input type="checkbox" name="tsa_sync_link_ack" value="1" required> WordPress投稿とアプリは同一公演であり、今後アプリから更新することを確認しました</label></p>';
     echo '<p><button class="button button-secondary" type="submit" name="tsa_sync_link_manual" value="1">この既存投稿を紐付け（内容は変更しない）</button></p></form>';
     echo '<p><small>公開済み投稿のみ対象。タイトル・日時・タイムゾーンの一致を必須とし、重複マッピングや手動変更を拒否します。異なる公演を同日に追加するための機能ではありません。</small></p>';
+
+    // Exceptional same-day additions are always independently approved, never
+    // inferred from matching dates or the existence of an app event.
+    $new_id=isset($_GET['tsa_new_event_id']) ? sanitize_text_field(wp_unslash($_GET['tsa_new_event_id'])) : '';
+    $new_title=isset($_GET['tsa_new_title']) ? sanitize_text_field(wp_unslash($_GET['tsa_new_title'])) : '';
+    $new_date=isset($_GET['tsa_new_date']) ? sanitize_text_field(wp_unslash($_GET['tsa_new_date'])) : '';
+    $new_start=isset($_GET['tsa_new_start']) ? sanitize_text_field(wp_unslash($_GET['tsa_new_start'])) : '';
+    echo '<hr><h2>同日別公演を1件だけ新規公開（管理者限定）</h2>';
+    echo '<p>既存イベントの上書き・紐付けではありません。WordPressの同日のイベント一覧と照合して、<strong>別の公演</strong>だと確認できた場合だけ許可してください。イベント名とSTARTは既存公演と重複不可。許可は24時間・一度限りです。</p>';
+    echo '<form method="post">';
+    wp_nonce_field('tsa_sync_approve_same_day');
+    echo '<p><label>アプリのイベントID <input style="width:390px;max-width:100%" name="tsa_sync_same_day_external_id" value="'.esc_attr($new_id).'" required></label></p>';
+    echo '<p><label>イベント名 <input style="width:390px;max-width:100%" name="tsa_sync_same_day_title" value="'.esc_attr($new_title).'" required></label></p>';
+    echo '<p><label>開催日 <input type="date" name="tsa_sync_same_day_date" value="'.esc_attr($new_date).'" required></label></p>';
+    echo '<p><label>START <input type="time" name="tsa_sync_same_day_start" value="'.esc_attr($new_start).'" required></label></p>';
+    echo '<p><label><input type="checkbox" name="tsa_sync_same_day_ack" value="1" required> 同じ日付の既存投稿を確認済みであり、今回のイベントは別公演です</label></p>';
+    echo '<p><button type="submit" class="button button-secondary" name="tsa_sync_approve_same_day" value="1">この別公演1件を新規公開許可</button></p></form>';
+    echo '<p><small>接続テストのみのモードでは実際の投稿は行われません。本番公開には管理者による全許可とVercel本番スイッチの両方が必要です。</small></p>';
 
     // Read-only inspection of TEC's saved metadata for one previously created
     // event. No database writes, network actions, or secret disclosure.

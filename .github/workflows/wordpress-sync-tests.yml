@@ -9,13 +9,13 @@ jobs:
       - run: php -l wordpress/tsa-event-sync-receiver/tsa-event-sync-receiver.php
       - run: php -l tests/wordpress-plugin-mock.test.php
       - run: php tests/wordpress-plugin-mock.test.php
-      - name: Package WordPress receiver v0.3.0 after tests
+      - name: Package WordPress receiver v0.3.1 after tests
         run: |
           cd wordpress
-          zip -r ../tsa-event-sync-v0.3.0.zip tsa-event-sync-receiver
+          zip -r ../tsa-event-sync-v0.3.1.zip tsa-event-sync-receiver
       - name: Upload WordPress plugin ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: tsa-event-sync-v0.3.0-plugin
-          path: tsa-event-sync-v0.3.0.zip
+          name: tsa-event-sync-v0.3.1-plugin
+          path: tsa-event-sync-v0.3.1.zip
           if-no-files-found: error
