@@ -2,7 +2,7 @@
 /**
  * Plugin Name: TSA Event Sync Receiver
  * Description: Authenticated livehouse event sync with a safe dry-run default and single-event test mode.
- * Version: 0.2.9
+ * Version: 0.3.0
  * Requires PHP: 7.4
  */
 if (!defined('ABSPATH')) { exit; }
@@ -27,9 +27,9 @@ function tsa_sync_configured() {
 // an older version was left in single-event or global write mode.
 // Re-enabling requires a deliberate administrator action after inspection.
 add_action('init', function () {
-    if (get_option('tsa_sync_safety_version', '') === '0.2.9') { return; }
+    if (get_option('tsa_sync_safety_version', '') === '0.3.0') { return; }
     update_option('tsa_sync_write_mode', 'dry_run', false);
-    update_option('tsa_sync_safety_version', '0.2.9', false);
+    update_option('tsa_sync_safety_version', '0.3.0', false);
 }, 0);
 
 // Verify TEC's actual saved metadata (not just the input payload) BEFORE
@@ -236,6 +236,75 @@ function tsa_sync_receive_event($request) {
  * Match the site's manually maintained convention: "open HH:MM start HH:MM".
  * START is required; OPEN may legitimately be unspecified.
  */
+
+/**
+ * Explicit adoption of ONE pre-existing human-managed event. Admin UI only.
+ * No changes to the event content, dates, status, image, or taxonomy are made.
+ * A pending flag forces a matching signed source payload to establish the
+ * first synchronization baseline before any subsequent update is allowed.
+ */
+function tsa_sync_link_manual_event($post_id, $external_id, $expected_title, $expected_date, $expected_start) {
+    if (!current_user_can('manage_options')) {
+        return new WP_Error('tsa_sync_link_forbidden', 'Administrator permission required', array('status'=>403));
+    }
+    $post_id = (int) $post_id;
+    if ($post_id <= 0 || !is_string($external_id) ||
+        !preg_match('/^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/D', $external_id) ||
+        !is_string($expected_title) || trim($expected_title) === '' ||
+        !is_string($expected_date) || !preg_match('/^\\d{4}-\\d{2}-\\d{2}$/D', $expected_date) ||
+        !checkdate((int)substr($expected_date,5,2), (int)substr($expected_date,8,2), (int)substr($expected_date,0,4)) ||
+        !is_string($expected_start) || !preg_match('/^(?:[01]\\d|2[0-3]):[0-5]\\d$/D', $expected_start)) {
+        return new WP_Error('tsa_sync_link_invalid', 'Valid app event ID, title, date and START are required', array('status'=>400));
+    }
+    $post = get_post($post_id);
+    if (!$post || $post->post_type !== 'tribe_events' || $post->post_status !== 'publish') {
+        return new WP_Error('tsa_sync_link_status', 'Only an existing published calendar event may be linked', array('status'=>409));
+    }
+    if (get_post_meta($post_id, '_tsa_sync_external_id', true) !== '' ||
+        get_post_meta($post_id, '_tsa_sync_state_v1', true) !== '' ||
+        get_post_meta($post_id, '_tsa_sync_adopt_pending', true) !== '') {
+        return new WP_Error('tsa_sync_link_already_mapped', 'This WordPress post is already under sync management', array('status'=>409));
+    }
+    $other = get_posts(array(
+        'post_type'=>'tribe_events',
+        'post_status'=>array('publish','future','draft','pending','private','trash'),
+        'numberposts'=>2, 'fields'=>'ids',
+        'meta_key'=>'_tsa_sync_external_id','meta_value'=>$external_id,
+        'suppress_filters'=>true,
+    ));
+    if ($other) {
+        return new WP_Error('tsa_sync_link_id_taken', 'This app event ID is already linked to another WordPress post', array('status'=>409));
+    }
+    $actual_start = get_post_meta($post_id, '_EventStartDate', true);
+    $actual_end = get_post_meta($post_id, '_EventEndDate', true);
+    if (trim(wp_strip_all_tags($post->post_title)) !== trim($expected_title) ||
+        $actual_start !== $expected_date . ' ' . $expected_start . ':00' ||
+        !is_string($actual_end) || $actual_end === '' ||
+        !tsa_sync_event_dates_match($post_id, $actual_start, $actual_end)) {
+        return new WP_Error('tsa_sync_link_details_mismatch', 'WordPress title, date, start time or TEC timezone differs from the app', array('status'=>409));
+    }
+    $snapshot = tsa_sync_current_public_state($post_id);
+    if (!$snapshot || $snapshot['status'] !== 'publish') {
+        return new WP_Error('tsa_sync_link_snapshot', 'Cannot establish a safe baseline', array('status'=>409));
+    }
+    // The first app request must match title and exact START before it can
+    // assume ownership. Preserve manual fields unchanged during this handoff.
+    update_post_meta($post_id, '_tsa_sync_external_id', $external_id);
+    update_post_meta($post_id, '_tsa_sync_verified_start', $actual_start);
+    update_post_meta($post_id, '_tsa_sync_state_v1', $snapshot);
+    update_post_meta($post_id, '_tsa_sync_adopt_pending', '1');
+    if (get_post_meta($post_id, '_tsa_sync_external_id', true) !== $external_id ||
+        !tsa_sync_snapshot_is_unchanged($post_id, $snapshot) ||
+        get_post_meta($post_id, '_tsa_sync_adopt_pending', true) !== '1') {
+        delete_post_meta($post_id, '_tsa_sync_external_id');
+        delete_post_meta($post_id, '_tsa_sync_verified_start');
+        delete_post_meta($post_id, '_tsa_sync_state_v1');
+        delete_post_meta($post_id, '_tsa_sync_adopt_pending');
+        return new WP_Error('tsa_sync_link_storage', 'Mapping could not be verified', array('status'=>502));
+    }
+    return array('post_id'=>$post_id, 'external_id'=>$external_id, 'status'=>'pending_source_confirmation');
+}
+
 function tsa_sync_format_open_start($open, $start) {
     return ($open !== null ? 'open ' . $open . ' ' : '') . 'start ' . $start;
 }
@@ -400,6 +469,20 @@ function tsa_sync_update_mapped_event($post_id, $id, $data, $tec, $expected_star
         return new WP_Error('tsa_sync_status_review', 'Non-public editorial status requires review', array('status'=>409));
     }
     $expected = tsa_sync_expected_public_fields($data, $expected_start, $expected_end);
+    if (get_post_meta($post_id, '_tsa_sync_adopt_pending', true) === '1') {
+        // Source confirmation is read-only: mismatched events can never claim
+        // or overwrite this human-maintained WordPress post.
+        if ($current['status'] !== 'publish' ||
+            !tsa_sync_snapshot_is_unchanged($post_id, $current) ||
+            $current['title'] !== $expected['title'] ||
+            $current['start'] !== $expected_start ||
+            !tsa_sync_event_dates_match($post_id, $current['start'], $current['end'])) {
+            return new WP_Error('tsa_sync_link_source_mismatch', 'App event does not match the linked WordPress title and START; no changes made', array('status'=>409));
+        }
+        delete_post_meta($post_id, '_tsa_sync_adopt_pending');
+        return rest_ensure_response(array('accepted'=>true,'dry_run'=>false,'action'=>'upsert',
+            'operation'=>'adopted_baseline_only','mapping_status'=>'mapped','external_id'=>$id,'post_id'=>$post_id));
+    }
     $saved = get_post_meta($post_id, '_tsa_sync_state_v1', true);
     if (!is_array($saved)) {
         if ($current['status'] !== 'publish' || !tsa_sync_state_matches_fields($current, $expected) ||
@@ -548,6 +631,9 @@ function tsa_sync_write_event($data, $request) {
         // Never overwrite a WordPress event the owner has manually corrected.
         if ($post_id && get_post_meta($post_id, '_tsa_sync_verified_start', true) === '') {
             return new WP_Error('tsa_sync_legacy_mapping_review', 'Existing mapped event needs manual review', array('status'=>409));
+        }
+        if ($data['action'] === 'unpublish' && $post_id && get_post_meta($post_id, '_tsa_sync_adopt_pending', true) === '1') {
+            return new WP_Error('tsa_sync_link_confirmation_required', 'First confirm this mapping with a matching published app event', array('status'=>409));
         }
         if ($data['action'] === 'unpublish') {
             if ($post_id) {
@@ -792,6 +878,26 @@ function tsa_sync_admin_page() {
             }
         }
     }
+    $link_notice = '';
+    if (isset($_POST['tsa_sync_link_manual'])) {
+        check_admin_referer('tsa_sync_link_manual');
+        if (!isset($_POST['tsa_sync_link_ack'])) {
+            $error = '紐付け前に確認チェックを入れてください。';
+        } else {
+            $link_result = tsa_sync_link_manual_event(
+                isset($_POST['tsa_sync_link_post_id']) ? absint(wp_unslash($_POST['tsa_sync_link_post_id'])) : 0,
+                isset($_POST['tsa_sync_link_external_id']) ? sanitize_text_field(wp_unslash($_POST['tsa_sync_link_external_id'])) : '',
+                isset($_POST['tsa_sync_link_title']) ? sanitize_text_field(wp_unslash($_POST['tsa_sync_link_title'])) : '',
+                isset($_POST['tsa_sync_link_date']) ? sanitize_text_field(wp_unslash($_POST['tsa_sync_link_date'])) : '',
+                isset($_POST['tsa_sync_link_start']) ? sanitize_text_field(wp_unslash($_POST['tsa_sync_link_start'])) : ''
+            );
+            if (is_wp_error($link_result)) {
+                $error = '紐付けを拒否しました（' . $link_result->get_error_code() . '）。投稿内容とアプリの表示を確認してください。';
+            } else {
+                $link_notice = '投稿ID ' . $link_result['post_id'] . ' の紐付けを仮登録しました。アプリ側の同じイベントを再送して本人確認を完了してください。投稿内容は未変更です。';
+            }
+        }
+    }
     if (isset($_POST['tsa_sync_save_mode'])) {
         check_admin_referer('tsa_sync_save_mode');
         $requested = isset($_POST['tsa_sync_mode']) ? sanitize_key(wp_unslash($_POST['tsa_sync_mode'])) : 'dry_run';
@@ -814,8 +920,10 @@ function tsa_sync_admin_page() {
         }
     }
     echo '<div class="wrap"><h1>TSA Event Sync / 公開設定</h1>';
+    if ($error !== '') echo '<div class="notice notice-error"><p>' . esc_html($error) . '</p></div>';
+    if ($link_notice !== '') echo '<div class="notice notice-success"><p>' . esc_html($link_notice) . '</p></div>';
     echo '<p><strong>プラグイン有効化：</strong>完了</p>';
-    echo '<div class="notice notice-warning"><p><strong>v0.2.9：</strong>更新直後は接続テストのみ。新規登録・更新・公開解除の一件テストをすべて成功させ、管理者が明示的に許可するまで全イベント連携は開始しません。既存の手動イベントは自動上書きしません。</p></div>';
+    echo '<div class="notice notice-warning"><p><strong>v0.3.0：</strong>更新直後は接続テストのみ。新規登録・更新・公開解除の一件テストをすべて成功させ、管理者が明示的に許可するまで全イベント連携は開始しません。既存の手動イベントは自動上書きしません。</p></div>';
     echo '<p><strong>署名用シークレット：</strong>' . (tsa_sync_configured() ? '設定済み' : '未設定') . '</p>';
     // Only administrators can see this short, non-secret HMAC fingerprint.
     // It allows comparison with Vercel's owner-only diagnostic, without copying
@@ -850,6 +958,24 @@ function tsa_sync_admin_page() {
         echo '<p><strong>全イベント許可は現在ロック中です。</strong>3段階のテスト完了で選択可能になります。</p>';
     }
     echo '<p><button type="submit" name="tsa_sync_save_mode" value="1" class="button button-primary">更新モードを保存</button></p></form>';
+
+    // A deliberate admin-only mapping form. Never auto-map on matching dates.
+    $link_id = isset($_GET['tsa_link_event_id']) ? sanitize_text_field(wp_unslash($_GET['tsa_link_event_id'])) : '';
+    $link_title = isset($_GET['tsa_link_title']) ? sanitize_text_field(wp_unslash($_GET['tsa_link_title'])) : '';
+    $link_date = isset($_GET['tsa_link_date']) ? sanitize_text_field(wp_unslash($_GET['tsa_link_date'])) : '';
+    $link_start = isset($_GET['tsa_link_start']) ? sanitize_text_field(wp_unslash($_GET['tsa_link_start'])) : '';
+    echo '<hr><h2>既存イベントとの紐付け（管理者限定）</h2>';
+    echo '<p>同一公演だと確認できた場合のみ紐付けます。日付が同じ別公演は選ばないでください。リンク時に既存投稿を編集しません。初回アプリ再送は照合のみです。</p>';
+    echo '<form method="post">';
+    wp_nonce_field('tsa_sync_link_manual');
+    echo '<p><label>WordPress投稿ID <input type="number" min="1" name="tsa_sync_link_post_id" required></label></p>';
+    echo '<p><label>アプリのイベントID <input style="width:390px;max-width:100%" name="tsa_sync_link_external_id" value="' . esc_attr($link_id) . '" required></label></p>';
+    echo '<p><label>イベント名 <input style="width:390px;max-width:100%" name="tsa_sync_link_title" value="' . esc_attr($link_title) . '" required></label></p>';
+    echo '<p><label>開催日 <input type="date" name="tsa_sync_link_date" value="' . esc_attr($link_date) . '" required></label></p>';
+    echo '<p><label>START <input type="time" name="tsa_sync_link_start" value="' . esc_attr($link_start) . '" required></label></p>';
+    echo '<p><label><input type="checkbox" name="tsa_sync_link_ack" value="1" required> WordPress投稿とアプリは同一公演であり、今後アプリから更新することを確認しました</label></p>';
+    echo '<p><button class="button button-secondary" type="submit" name="tsa_sync_link_manual" value="1">この既存投稿を紐付け（内容は変更しない）</button></p></form>';
+    echo '<p><small>公開済み投稿のみ対象。タイトル・日時・タイムゾーンの一致を必須とし、重複マッピングや手動変更を拒否します。異なる公演を同日に追加するための機能ではありません。</small></p>';
 
     // Read-only inspection of TEC's saved metadata for one previously created
     // event. No database writes, network actions, or secret disclosure.
