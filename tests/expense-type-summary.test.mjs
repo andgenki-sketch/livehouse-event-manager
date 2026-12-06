@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {expenseType,expenseTypeSummary,expenseCategoryLabel} from '../app/components/expense-type-summary.mjs';
+import {expenseType,expenseTypeSummary,expenseCategoryLabel,monthlyOutsourcingSummary} from '../app/components/expense-type-summary.mjs';
 
 test('purchase and consumables categories include legacy ledger values',()=>{
  assert.equal(expenseType('仕入'),'purchase');
@@ -53,4 +53,32 @@ test('expense view renders purchase/consumables headings and retains event assoc
  assert.doesNotMatch(view,/<small>イベント経費<\/small>/);
  assert.doesNotMatch(view,/<small>店舗共通経費<\/small>/);
  assert.match(view,/x\.event_id\?\(em\.get/);
+});
+
+test('monthly outside costs include event settlements and distinct ledger costs once',()=>{
+ const events=[{id:'a',event_date:'2026-11-01',team_id:'one'},{id:'b',event_date:'2026-11-01',team_id:'one'},{id:'c',event_date:'2026-12-01',team_id:'one'}];
+ const settlements=[{event_id:'a',team_id:'one',outsourcing_cost:11000},{event_id:'a',team_id:'one',outsourcing_cost:11000},{event_id:'b',team_id:'one',outsourcing_cost:'16500'},{event_id:'c',team_id:'one',outsourcing_cost:99999}];
+ const expenses=[{expense_date:'2026-11-03',category:'外注費',event_id:'a',amount:3000},{expense_date:'2026-11-05',category:'外注費',amount:2000},{expense_date:'2026-11-01',category:'仕入',amount:5000},{expense_date:'2026-12-01',category:'外注費',amount:90000}];
+ const result=monthlyOutsourcingSummary({month:'2026-11',events,settlements,expenses});
+ assert.equal(result.eventTotal,27500);
+ assert.equal(result.ledgerTotal,5000);
+ assert.equal(result.total,32500);
+ assert.equal(result.eventRows.length,2);
+ assert.equal(expenseTypeSummary(expenses.slice(0,3)).total,5000);
+});
+test('editing, clearing or removing source report immediately changes outside totals',()=>{
+ const events=[{id:'a',event_date:'2026-11-30'}];
+ const calc=settlements=>monthlyOutsourcingSummary({month:'2026-11',events,settlements}).total;
+ assert.equal(calc([{event_id:'a',outsourcing_cost:10000}]),10000);
+ assert.equal(calc([{event_id:'a',outsourcing_cost:15000}]),15000);
+ assert.equal(calc([{event_id:'a',outsourcing_cost:0}]),0);
+ assert.equal(calc([]),0);
+});
+test('event month determines the source month and rejects mismatched team or orphan reports',()=>{
+ const settlements=[{event_id:'a',team_id:'one',outsourcing_cost:11000},{event_id:'orphan',outsourcing_cost:9999},{event_id:'b',team_id:'other',outsourcing_cost:9999}];
+ const events=[{id:'a',team_id:'one',event_date:'2026-12-01'},{id:'b',team_id:'one',event_date:'2026-12-01'}];
+ assert.equal(monthlyOutsourcingSummary({month:'2026-11',events,settlements}).total,0);
+ assert.equal(monthlyOutsourcingSummary({month:'2026-12',events,settlements}).total,11000);
+ assert.equal(monthlyOutsourcingSummary({month:'2027-01',events,settlements}).total,0);
+ assert.throws(()=>monthlyOutsourcingSummary({month:'bad'}),/対象月/);
 });
