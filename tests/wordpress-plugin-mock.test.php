@@ -254,4 +254,62 @@ test('same-day explicit authorization does not affect other unapproved events',f
   err('tsa_sync_manual_day_collision',run($wrong,713));
   check(get_post(101)->post_title===$base['title'],'untouched');
 });
+
+function make_legacy_all_day($id,$base){
+    make_post($id,$base);
+    delete_post_meta($id,'_tsa_sync_external_id');
+    delete_post_meta($id,'_tsa_sync_verified_start');
+    delete_post_meta($id,'_tsa_sync_state_v1');
+    $date=$base['event_date'];
+    fake_dates($id,$date.' 00:00:00',$date.' 23:59:59');
+    update_post_meta($id,'_EventTimezone','UTC+9');
+    update_post_meta($id,'_EventAllDay','yes');
+    update_post_meta($id,'wpos_event',array('open'=>'open 17:30 start '.$base['start_time'],
+        'place'=>'会場を保持','price'=>'前売料金を保持','custom_note'=>'手動管理情報'));
+    $GLOBALS['posts'][$id]->post_content='出演者一覧を保持';
+}
+test('legacy all-day event may be explicitly mapped by its theme START without altering post',function()use($base){
+    tsa_reset();make_legacy_all_day(9665,$base);
+    $before=tsa_sync_current_public_state(9665);
+    $r=tsa_sync_link_manual_event(9665,$base['external_id'],$base['title'],$base['event_date'],$base['start_time']);
+    check(is_array($r) && $r['post_id']===9665,'linked old all-day post');
+    check(get_post_meta(9665,'_tsa_sync_legacy_all_day')['start']===$base['start_time'],'legacy flag recorded');
+    check(tsa_sync_current_public_state(9665)===$before,'existing public post intact after mapping');
+    $first=run($base,901);
+    check(($first['operation']??'')==='adopted_baseline_only','first signed sync confirms without editing');
+    check(tsa_sync_current_public_state(9665)===$before,'existing public post intact after confirmation');
+    $second=run($base,902);
+    check(($second['operation']??'')==='legacy_read_only','unchanged resends do not edit legacy post');
+    check(tsa_sync_current_public_state(9665)===$before,'repeated sync keeps all-day and flyers');
+});
+test('legacy all-day event cannot be automatically changed or unpublished',function()use($base){
+    tsa_reset();make_legacy_all_day(9665,$base);
+    tsa_sync_link_manual_event(9665,$base['external_id'],$base['title'],$base['event_date'],$base['start_time']);
+    run($base,903);
+    err('tsa_sync_legacy_read_only',run(array_merge($base,array('title'=>'違うタイトル')),904));
+    err('tsa_sync_legacy_read_only',run(array_merge($base,array('event_date'=>'2027-03-02')),905));
+    err('tsa_sync_legacy_read_only',run(array('external_id'=>$base['external_id'],'action'=>'unpublish'),906));
+    check(get_post(9665)->post_status==='publish','legacy remains public');
+    check(get_post_meta(9665,'_EventStartDate')===$base['event_date'].' 00:00:00','all-day time still intact');
+});
+test('legacy mapping refuses wrong theme START, timezone, UTC, title, and all-day data',function()use($base){
+    foreach(array('time','timezone','utc','title','all_day','end') as $case){
+        tsa_reset();make_legacy_all_day(9665,$base);
+        if($case==='time')update_post_meta(9665,'wpos_event',array('open'=>'open 17:30 start 19:00'));
+        if($case==='timezone')update_post_meta(9665,'_EventTimezone','UTC+8');
+        if($case==='utc')update_post_meta(9665,'_EventStartDateUTC','1970-01-01 00:00:00');
+        if($case==='title')$GLOBALS['posts'][9665]->post_title='別公演';
+        if($case==='all_day')update_post_meta(9665,'_EventAllDay','');
+        if($case==='end')update_post_meta(9665,'_EventEndDate',$base['event_date'].' 18:00:00');
+        err('tsa_sync_link_details_mismatch',tsa_sync_link_manual_event(9665,$base['external_id'],$base['title'],$base['event_date'],$base['start_time']));
+        check(get_post_meta(9665,'_tsa_sync_external_id')==='','refused legacy mapping '.$case);
+    }
+});
+test('manual WordPress edit after legacy link blocks confirmation',function()use($base){
+    tsa_reset();make_legacy_all_day(9665,$base);
+    tsa_sync_link_manual_event(9665,$base['external_id'],$base['title'],$base['event_date'],$base['start_time']);
+    $GLOBALS['posts'][9665]->post_content='手動変更';
+    err('tsa_sync_link_source_mismatch',run($base,907));
+    check(get_post_meta(9665,'_tsa_sync_adopt_pending')==='1','still pending after conflict');
+});
 echo 'PASS '.count($tests).' tests'.PHP_EOL;foreach($tests as $t)echo ' ✓ '.$t.PHP_EOL;
