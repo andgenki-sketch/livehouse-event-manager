@@ -96,15 +96,14 @@ test('unentered monthly cashflow must be shown as missing not zero yen',()=>{
  assert.match(text,/未登録/);
  assert.match(text,/未入力/);
 });
-test('the management summary PDF includes actual and baseline separately from payroll',()=>{
+test('the management summary PDF omits cashflow pages and keeps payroll',()=>{
  const data={month:'2026-10',sales:0,salaryTotal:0,hasConfirmed:false,payroll:[],manualPayroll:[],salaryExceptions:[],
  pending:[],expectedCount:0,confirmedCount:0,payrollComplete:false,salesAvailable:true,
  expenseTotal:0,outsideTotal:0,ledgerExpense:0,eventExpense:0,ledgerOutside:0,eventOutside:0,
  eventsCount:0,reportedEventsCount:0,missingReports:[],warnings:[],
  referenceBalance:null,monthlyBudget:null};
  const html=monthlyExecutiveReportHtml({data,cashflowActual:{...plan,month:'2026-10',scenario:'actual'},cashflowPlan:{...plan,month:'2026-10'}});
- assert.match(html,/資金繰り実績/);
- assert.match(html,/現金・預金/);
+ assert.doesNotMatch(html,/資金繰り実績|現金・預金|前ページの資金繰り明細/);
  assert.match(html,/<h2>スタッフ別 給与確定一覧/);
 });
 test('next month budget PDF includes cashflow plan even without an entered budget',()=>{
