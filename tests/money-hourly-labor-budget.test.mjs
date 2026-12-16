@@ -29,7 +29,7 @@ test('monthly salary remains in the total plan but is not included in event scre
  const plan=resolveMonthlyLaborBudget({hourly_labor_budget:120000,labor_budget:390000},270000);
  assert.deepEqual({hourly:plan.hourly,total:plan.total}, {hourly:120000,total:390000});
  assert.notEqual(plan.hourly,plan.total);
- assert.match(register,/hourlyOnly\?laborPlan\.hourly:laborPlan\.total/);
+ assert.match(register,/hourlyOnly\?laborPlan\.hourly:totalLaborBudget/);
 });
 
 test('historical total budget without hourly breakdown is not guessed',()=>{
