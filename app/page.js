@@ -290,6 +290,13 @@ function printIndividualPayroll({team,month,staff,confirmation}){
  const print=append(main,'button','PDF保存・印刷');print.type='button';print.addEventListener('click',()=>preview.print());
  append(main,'h1','給与明細');
  append(main,'p',month.slice(0,4)+'年'+Number(month.slice(5))+'月分 ｜ '+(team.name||''));
+ if(team.id==='26764cb8-aa2c-4a6e-af39-50d04fe8debf'){
+  const issuer=append(main,'address','');
+  issuer.style.fontStyle='normal';
+  append(issuer,'strong','有限会社ゴールドトップ');
+  append(issuer,'div','神奈川県厚木市旭町1-22-20 ハラダ旭町ビル1F');
+  append(issuer,'div','TEL 046-226-1281');
+ }
  append(main,'h2',staff.name+' 様');
  const table=append(main,'table',''),body=append(table,'tbody','');
  for(const [label,value] of [
