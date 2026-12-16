@@ -44,6 +44,26 @@ const formatCell=(value,unit,difference=false)=>{
 };
 const keyOf=(month,scenario)=>month+'|'+scenario;
 
+const expenseCashflowFields=new Map([
+ ['仕入','purchase_cost'],['仕入れ','purchase_cost'],['交通費','transportation'],
+ ['交際費','entertainment'],['広告宣伝費','advertising'],['通信費','communications'],
+ ['家賃','rent'],['光熱費','utilities'],['税金','taxes'],['法定福利費','statutory_benefits'],
+ ['外注費','outsourcing']
+]);
+const paidExpenseTotals=rows=>{
+ const amounts=new Map();let skipped=0;
+ for(const row of rows){
+  if(!['現金','振込','PayPay'].includes(row.payment_method)){skipped++;continue;}
+  const value=Number(row.amount);
+  if(row.amount==null||!Number.isSafeInteger(value)||value<0)throw Error('経費台帳の金額を確認してください。');
+  const key=expenseCashflowFields.get(String(row.category||'').trim())||'other_operating';
+  const sum=(amounts.get(key)||0)+value;
+  if(!Number.isSafeInteger(sum))throw Error('経費の合計金額が大きすぎます。');
+  amounts.set(key,sum);
+ }
+ return {amounts:Object.fromEntries(amounts),skipped};
+};
+
 export default function CashflowSpreadsheet({client,team}){
  const [month,setMonth]=useState(currentJapanMonth);
  const [view,setView]=useState('plan');
@@ -59,6 +79,9 @@ export default function CashflowSpreadsheet({client,team}){
  const [form,setForm]=useState({});
  const [drafts,setDrafts]=useState({});
  const [showDetails,setShowDetails]=useState(false);
+ const [expensePreview,setExpensePreview]=useState(null);
+ const [expenseBusy,setExpenseBusy]=useState(false);
+ const [expenseError,setExpenseError]=useState('');
  const pendingUnitForm=useRef(null);
  const [loading,setLoading]=useState(true);
  const [saving,setSaving]=useState(false);
@@ -205,6 +228,35 @@ export default function CashflowSpreadsheet({client,team}){
  const noteWithSource=(prev,source)=>{
   const current=String(prev||'');
   return current.includes(source)?current:([current,source].filter(Boolean).join(' / ')).slice(0,1000);
+ };
+ const expenseScope=team?.id+'|'+month;
+ const expenseSelection=owner&&view==='actual'&&expensePreview?.scope===expenseScope?expensePreview:null;
+ const loadExpensePreview=async()=>{
+  if(!owner||view!=='actual'||!team?.id||saving||loading||expenseBusy)return;
+  setExpenseBusy(true);setExpenseError('');setExpensePreview(null);
+  try{
+   const [year,m]=month.split('-').map(Number);
+   const next=(m===12?year+1:year)+'-'+String(m===12?1:m+1).padStart(2,'0')+'-01';
+   const rows=[];
+   for(let offset=0;;offset+=500){
+    const result=await client.from('expenses').select('id,category,amount,payment_method').eq('team_id',team.id)
+     .gte('expense_date',month+'-01').lt('expense_date',next).order('id').range(offset,offset+499);
+    if(result.error)throw result.error;
+    const batch=result.data||[];
+    rows.push(...batch);
+    if(batch.length<500)break;
+   }
+   const summary=paidExpenseTotals(rows);
+   setExpensePreview({scope:expenseScope,...summary,selected:Object.keys(summary.amounts)});
+  }catch(e){setExpenseError('経費を読み込めませんでした：'+(e?.message||'通信エラー'))}
+  finally{setExpenseBusy(false)}
+ };
+ const applyExpenses=()=>{
+  if(!expenseSelection?.selected.length||saving||loading)return;
+  const updates=Object.fromEntries(expenseSelection.selected.map(key=>[key,cashflowYenToInput(expenseSelection.amounts[key],unit)]));
+  setForm(prev=>({...prev,...updates,source_note:noteWithSource(prev.source_note,'経費台帳 '+month+'（支払月確認）')}));
+  setDrafts(prev=>{const next={...prev};delete next[keyOf(month,view)];return next;});
+  setExpensePreview(null);setError('');setMessage(labelMonth(month)+'の経費を入力欄に反映しました。「変更をまとめて保存」で保存してください。');
  };
  const applySales=()=>{
   if(view!=='actual'||!selectedSales||saving||loading)return;
@@ -429,6 +481,28 @@ export default function CashflowSpreadsheet({client,team}){
   <p className="cashflow-sheet-help">{owner?'各月のセルに直接入力できます。万円単位の320は320万円です。小計と繰越残高は入力中も自動計算します。空欄の「—」と0円は別です。'+(view==='difference'?'差異は比較専用です。':'変更した月は「変更をまとめて保存」で保存できます。'):'制作権限は閲覧専用です。月ごとの計画・実績・差異を確認できます。変更・保存・確認済みへの更新はオーナーのみが行えます。'}{owner&&view==='actual'?' 「参考：アプリ登録売上・確定給与」は自動取得した計上額で、現預金収支には未加算です。':''}</p>
   <button className="cashflow-detail-toggle" type="button" aria-expanded={showDetails} onClick={()=>setShowDetails(!showDetails)}>{showDetails?'詳細・帳簿との照合を閉じる':'詳細・帳簿との照合を開く'}</button>
   {showDetails&&<p className="cashflow-sheet-caution">STUDIO SNAKEの売上は「スタジオ売上（現金入金／キャッシュレス入金）」に記入してください。既存の「売上高」にスタジオ分が含まれている場合は、二重計上しないよう金額を振り分けてください。</p>}
+  {owner&&view==='actual'&&<section className="cashflow-sheet-linked" aria-label="経費台帳から反映">
+   <div className="cashflow-sheet-linked-heading"><div><h3>経費台帳から反映</h3>
+    <p>{labelMonth(month)}の登録分を表示します。経費台帳の対象日が実際の支払月と一致することを確認してください。</p></div>
+    <button type="button" onClick={loadExpensePreview} disabled={saving||loading||expenseBusy}>{expenseBusy?'読み込み中…':'取り込み額を確認'}</button>
+   </div>
+   {expenseError&&<p role="alert">{expenseError}</p>}
+   {expenseSelection&&<div>
+    <p className="hint">チェックした科目のみ、下の金額に置き換えます。手入力分を残す科目はチェックを外してください。カード・その他の支払と、収支登録だけにある外注費は含みません。</p>
+    {expenseSelection.skipped>0&&<p>カード・その他の支払：{expenseSelection.skipped}件は対象外です。引落月を確認して個別に入力してください。</p>}
+    {Object.keys(expenseSelection.amounts).length===0&&<p>この月に取り込み対象の経費はありません。</p>}
+    {Object.entries(expenseSelection.amounts).map(([key,amount])=><p key={key}><label>
+     <input type="checkbox" style={{width:'auto'}} checked={expenseSelection.selected.includes(key)} onChange={e=>{
+      const checked=e.target.checked;
+      setExpensePreview(prev=>prev&&({...prev,selected:checked?[...prev.selected,key]:prev.selected.filter(k=>k!==key)}));
+     }}/> {CASHFLOW_SHEET_ROWS.find(row=>row.key===key)?.label}：{form[key]?form[key]+(unit==='man'?'万円':'円'):'未入力'} → {yen(amount)}
+    </label></p>)}
+    <div className="cashflow-sheet-actions">
+     <button type="button" className="primary" disabled={!expenseSelection.selected.length||saving||loading} onClick={applyExpenses}>支払月を確認して入力欄に反映</button>
+     <button type="button" onClick={()=>setExpensePreview(null)}>閉じる</button>
+    </div>
+   </div>}
+  </section>}
   {linkedError&&<p className="cashflow-sheet-alert" role="alert">{linkedError}</p>}
   {loading?<div className="cashflow-sheet-loading">資金繰り表を読み込み中…</div>:
   <div className="cashflow-sheet-scroll" ref={sheetRef} role="region" tabIndex={0} aria-label={layout==='month'?'選択月の資金繰り入力':'12か月の資金繰り一覧'}>
