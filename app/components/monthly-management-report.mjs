@@ -174,10 +174,10 @@ export function monthlyExecutiveReportHtml({data,teamName='ThunderSnakeATSUGI',i
  const cell=(label,amount)=>`<div class="metric"><small>${esc(label)}</small><strong>${esc(amount)}</strong></div>`;
  const variance=(actual,target,isCost=false)=>isCost?target-actual:actual-target;
  const budget=data.monthlyBudget;
- const budgetRow=(title,actual,target,isCost)=>`<tr><td>${esc(title)}</td><td class="num">${esc(val(actual))}</td><td class="num">${target===null?'未設定':esc(val(target))}</td><td class="num">${target===null?'—':esc(val(variance(actual,target,isCost)))}</td></tr>`;
+ const budgetRow=(title,actual,target,isCost,pendingLabel)=>`<tr><td>${esc(title)}</td><td class="num">${actual===null?'未確定':esc(val(actual))}</td><td class="num">${target===null?'未設定':esc(val(target))}</td><td class="num">${pendingLabel?esc(pendingLabel):target===null?'—':esc(val(variance(actual,target,isCost)))}</td></tr>`;
  const budgetTable=budget?`<table><thead><tr><th>項目</th><th class="num">登録額</th><th class="num">予算</th><th class="num">差額（有利方向を＋）</th></tr></thead><tbody>
   ${budgetRow('イベント収支登録売上（スタジオ欄を含む）',data.sales,Number(budget.revenue_budget||0),false)}
-  ${budgetRow('確定給与（未確定者除く）',data.salaryTotal,Number(budget.labor_budget||0),true)}
+  ${budgetRow(data.pending.length?'人件費（確定給与のみ・未確定 '+data.pending.length+'名）':'人件費（確定給与）',data.hasConfirmed?data.salaryTotal:null,budget.labor_budget==null?null:Number(budget.labor_budget),true,data.payrollComplete?null:'給与確定後に表示')}
   ${budgetRow('経費（イベント入力＋台帳）',data.expenseTotal,Number(budget.cost_budget||0),true)}
   ${budgetRow('外注費（別枠）',data.outsideTotal,null,true)}
  </tbody></table>`:'<p class="note">この月の予算は未設定のため、予算比較は表示できません。</p>';
