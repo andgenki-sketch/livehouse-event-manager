@@ -222,7 +222,7 @@ export function monthlyExecutiveReportHtml({data,teamName='ThunderSnakeATSUGI',i
  tr{break-inside:avoid}
  .payroll-section h2{margin:11px 0 6px}.payroll-section .header{margin-bottom:12px}
  .payroll-section .amount-due{padding:10px 15px}
- @media print{main{max-width:none;margin:0;padding:0}.controls{display:none}body{-webkit-print-color-adjust:exact;print-color-adjust:exact}.payroll-section{margin-top:0}}
+ @media print{main{max-width:none;margin:0;padding:0}.controls{display:none}body{-webkit-print-color-adjust:exact;print-color-adjust:exact}.payroll-section{margin-top:0;page-break-before:always;break-before:page}}
  </style></head><body><main>
  <div class="controls"><button id="print-report" type="button">PDF保存・印刷</button><small>印刷先で「PDFに保存」を選択してください。送付は自動では行われません。</small></div>
  <div class="header"><div class="kicker">${esc(teamName)} / MONTHLY MANAGEMENT REPORT</div><h1>月次経営サマリー</h1><div class="meta"><span>${esc(y)}年${m}月分（前月実績）</span><span>作成日：${esc(created)}　<span class="status">${esc(status)}</span></span></div></div>
