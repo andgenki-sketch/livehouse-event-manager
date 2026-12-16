@@ -58,7 +58,7 @@ test('combined monthly revenue is prominent before payroll and preserves studio 
  assert.ok(html.indexOf('STUDIO SNAKE 売上')<html.indexOf('月間売上合計（経営確認用）'));
  assert.ok(html.indexOf('月間売上合計（経営確認用）')<html.indexOf('確定給与（スタジオ担当分を含む）'));
  assert.equal(monthData.referenceBalance,-220500); // legacy data stays unchanged; the report derives a consolidated reference
- assert.match(html,/資金繰り・勘定項目別明細/);
+ assert.doesNotMatch(html,/資金繰り・勘定項目別明細/);
 });
 test('event settlement studio sales are removed from the livehouse portion to avoid double counting',()=>{
  const data=buildMonthlyExecutiveSummary({month:'2026-10',teamId:'t1',
