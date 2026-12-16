@@ -66,10 +66,15 @@ test('second-page detail has all individual cash categories and does not use bla
   '短期借入金返済','翌月繰越現金・預金（原本・帳簿）','月別収支合計','未入力','計画－同月実績'])
   assert.ok(html.includes(str),str);
 });
-test('monthly actual and next month plan are both three-section printable reports',()=>{
+test('only the next month plan retains the cashflow appendix',()=>{
  const prev=monthlyExecutiveReportHtml({data:monthlyData,cashflowActual:null,cashflowPlan:{...plan,month:'2026-10-01'}});
  const next=nextMonthBudgetReportHtml({data:budgetData,cashflowActual:null,cashflowPlan:plan});
- for(const html of [prev,next]){
+ assert.equal((prev.match(/class="report-page/g)||[]).length,1);
+ assert.doesNotMatch(prev,/資金繰り・勘定項目別明細/);
+ assert.match(prev,/@page\{size:A4 portrait/);
+ assert.match(prev,/break-before:page/);
+ {
+  const html=next;
   assert.equal((html.match(/class="report-page/g)||[]).length,2);
   const first=html.indexOf('資金繰り');
   const appendix=html.indexOf('資金繰り・勘定項目別明細');
@@ -85,11 +90,12 @@ test('monthly actual and next month plan are both three-section printable report
  assert.match(next,/<title>2026-12_月次予算計画サマリー<\/title>/);
  assert.match(next,/イベント予定と売上予算の設定状況/);
 });
-test('decision-making summary precedes the supporting cashflow appendix and preserves no-auto-send',()=>{
+test('budget discussion precedes the cashflow appendix and both reports preserve no-auto-send',()=>{
  const actual=monthlyExecutiveReportHtml({data:monthlyData,cashflowPlan:plan,note:'別途照合予定'});
  const budget=nextMonthBudgetReportHtml({data:budgetData,cashflowPlan:plan});
- for(const html of [actual,budget])
-  assert.ok(html.indexOf('経営協議事項・次のアクション')<html.indexOf('資金繰り・勘定項目別明細'));
+ assert.doesNotMatch(actual,/経営協議事項・次のアクション/);
+ const discussion=budget.indexOf('経営協議事項・次のアクション');
+ assert.ok(discussion>=0&&budget.indexOf('資金繰り・勘定項目別明細')>discussion);
  assert.match(actual,/送付は自動では行われません/);
  assert.match(budget,/送付は自動ではありません/);
  assert.match(cashflowExecutiveStyles,/.cfe-detail-table/);
