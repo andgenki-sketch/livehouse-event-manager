@@ -106,12 +106,11 @@ test('the management summary PDF omits cashflow pages and keeps payroll',()=>{
  assert.doesNotMatch(html,/資金繰り実績|現金・預金|前ページの資金繰り明細/);
  assert.match(html,/<h2>スタッフ別 給与確定一覧/);
 });
-test('next month budget PDF includes cashflow plan even without an entered budget',()=>{
+test('next month budget PDF omits cashflow plan even without an entered budget',()=>{
  const data={month:'2026-12',revenue:null,labor:null,salary:null,hourly:null,cost:null,
  contractor:null,projectedBalance:null,plannedEvents:[],plannedCount:0,
  eventBudgetCount:0,eventTargets:0,warnings:[],goalsComplete:false,comments:''};
  const html=nextMonthBudgetReportHtml({data,cashflowPlan:plan,cashflowActual:null});
- assert.match(html,/資金繰り計画/);
- assert.match(html,/−¥2,610,000/);
+ assert.doesNotMatch(html,/資金繰り計画|−¥2,610,000/);
  assert.match(html,/未入力/);
 });
